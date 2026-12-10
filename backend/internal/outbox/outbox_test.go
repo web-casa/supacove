@@ -233,6 +233,57 @@ func TestLinkLocalDenied(t *testing.T) {
 	}
 }
 
+// TestCorruptWebhookDoesNotBlockHealthyTarget: if one webhook's encrypted URL
+// cannot be decrypted with the current master key, healthy sibling webhooks
+// subscribed to the same event still receive delivery and are recorded in
+// delivered_targets so retries do not duplicate them.
+func TestCorruptWebhookDoesNotBlockHealthyTarget(t *testing.T) {
+	db := testOpen(t)
+	ctx := context.Background()
+
+	var hits atomic.Int32
+	okServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer okServer.Close()
+
+	// Seed one broken enc:v1: webhook and one healthy webhook.
+	seedWebhook(t, db, "broken", "enc:v1:not-valid-base64!!!", "backup_failed")
+	seedWebhook(t, db, "healthy", okServer.URL, "backup_failed")
+
+	if err := Enqueue(ctx, db, testEvent("evt-partial-corrupt"), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	n := New(db, testLogger(), 50*time.Millisecond)
+	n.SetEncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
+	n.Start(ctx)
+	t.Cleanup(n.Stop)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if hits.Load() > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("healthy target hits = %d, want 1", hits.Load())
+	}
+	// Verify outbox recorded the healthy target in delivered_targets and
+	// scheduled retry for the broken target without re-hitting healthy.
+	var delivered, lastErr string
+	if err := db.QueryRow(
+		`SELECT delivered_targets, last_error FROM notification_outbox WHERE event_id = 'evt-partial-corrupt'`).
+		Scan(&delivered, &lastErr); err != nil {
+		t.Fatal(err)
+	}
+	if delivered == "" {
+		t.Fatalf("expected delivered_targets to record healthy target ID, got empty (last_error=%q)", lastErr)
+	}
+}
+
 // --- test helpers ---
 
 func testOpen(t *testing.T) *sql.DB {

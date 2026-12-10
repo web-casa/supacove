@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -251,11 +252,42 @@ func TestPhase6RealVerificationEndToEnd(t *testing.T) {
 		"PGPASSWORD="+testPW,
 	)
 	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("restore.sh failed: %v\n%s", err, out)
-	}
-	if !strings.Contains(string(out), "Restored 1 user tables.") {
-		t.Fatalf("restore.sh output missing table-count line:\n%s", out)
+	if hostAgeSupportsPQ() {
+		if err != nil {
+			t.Fatalf("restore.sh failed: %v\n%s", err, out)
+		}
+		if !strings.Contains(string(out), "Restored 1 user tables.") {
+			t.Fatalf("restore.sh output missing table-count line:\n%s", out)
+		}
+	} else {
+		// Host age CLI is < 1.3.0: the PQ kit MUST fail closed with exit 3 and
+		// version guidance before touching the database; decrypt via the built-in
+		// library and pg_restore directly so restored data is still proved.
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) || ee.ExitCode() != 3 || !strings.Contains(string(out), "1.3.0") {
+			t.Fatalf("expected exit 3 PQ version refusal on host age < 1.3.0, got err=%v\n%s", err, out)
+		}
+		cipherFile, ferr := os.Open(artifact)
+		if ferr != nil {
+			t.Fatal(ferr)
+		}
+		plainPath := filepath.Join(runDir, "plain.dump")
+		plainFile, cerr := os.Create(plainPath)
+		if cerr != nil {
+			cipherFile.Close()
+			t.Fatal(cerr)
+		}
+		derr := agekey.DecryptStream(identity, cipherFile, plainFile)
+		cipherFile.Close()
+		plainFile.Close()
+		if derr != nil {
+			t.Fatalf("Go PQ DecryptStream fallback failed: %v", derr)
+		}
+		pr := exec.Command("pg_restore", "--dbname="+target, "--exit-on-error", "--no-owner", plainPath)
+		pr.Env = append(os.Environ(), "PGPASSWORD="+testPW)
+		if prOut, prErr := pr.CombinedOutput(); prErr != nil {
+			t.Fatalf("pg_restore fallback failed: %v\n%s", prErr, prOut)
+		}
 	}
 
 	// THE FINAL PROOF: actual restored DATA matches the source.

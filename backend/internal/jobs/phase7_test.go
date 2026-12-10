@@ -148,7 +148,7 @@ func TestOverviewStates(t *testing.T) {
 	}
 	_ = neverDB
 
-	entries, err := Overview(context.Background(), r.store.DB, now, func(string, int64, time.Time) bool { return false })
+	entries, err := Overview(context.Background(), r.store.DB, now, func(string, string, int64, time.Time) bool { return false })
 	if err != nil {
 		t.Fatal(err)
 	}

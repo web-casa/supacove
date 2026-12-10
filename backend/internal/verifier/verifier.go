@@ -24,12 +24,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/web-casa/supacove/backend/internal/agekey"
+	"github.com/web-casa/supacove/backend/internal/pgclient"
 )
 
 // Status represents the outcome of a verification run.
@@ -81,6 +83,9 @@ func New(cfg Config) (*Verifier, error) {
 	return &Verifier{pgBin: cfg.PGBin, baseDir: cfg.BaseDir}, nil
 }
 
+// BaseDir returns the configured verification workspace directory.
+func (v *Verifier) BaseDir() string { return v.baseDir }
+
 // CleanupResidual removes leftover working directories from a previous
 // crash (phase-5 review P1-06: startup recovery of verification residue).
 // A residual data directory with a live postmaster.pid is stopped FIRST
@@ -97,24 +102,31 @@ func (v *Verifier) CleanupResidual() error {
 	env := minimalEnv(v.baseDir)
 	var errs []error
 	for _, e := range entries {
-		if !strings.HasPrefix(e.Name(), "verify-") {
+		name := e.Name()
+		if strings.HasPrefix(name, "fetch-") {
+			if err := os.RemoveAll(filepath.Join(v.baseDir, name)); err != nil {
+				errs = append(errs, fmt.Errorf("remove residual fetch %s: %w", name, err))
+			}
 			continue
 		}
-		dir := filepath.Join(v.baseDir, e.Name())
+		if !strings.HasPrefix(name, "verify-") {
+			continue
+		}
+		dir := filepath.Join(v.baseDir, name)
 		pidFile := filepath.Join(dir, "pgdata", "postmaster.pid")
 		if postmasterPresent(filepath.Dir(pidFile)) {
 			// A previous instance survived its process: stop it with a
 			// bounded, run-independent context before touching the files.
 			stopCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			if warn := v.stopConfirmed(stopCtx, env, filepath.Join(dir, "pgdata")); warn != "" {
-				errs = append(errs, fmt.Errorf("residual %s: %s; directory PRESERVED", e.Name(), warn))
+				errs = append(errs, fmt.Errorf("residual %s: %s; directory PRESERVED", name, warn))
 				cancel()
 				continue
 			}
 			cancel()
 		}
 		if err := os.RemoveAll(dir); err != nil {
-			errs = append(errs, fmt.Errorf("remove residual %s: %w", e.Name(), err))
+			errs = append(errs, fmt.Errorf("remove residual %s: %w", name, err))
 		}
 	}
 	return errors.Join(errs...)
@@ -137,6 +149,10 @@ type Input struct {
 	ExpectedTables int64
 	// ExpectedExtensions lists extension names the manifest recorded.
 	ExpectedExtensions []string
+	// Platform is the detected database platform ("supabase", "generic", ...).
+	Platform string
+	// SourceMajor is the source PostgreSQL major version when known (0 = unknown).
+	SourceMajor int
 	// Timeout bounds the entire verification (wall time).
 	Timeout time.Duration
 }
@@ -178,18 +194,18 @@ func (v *Verifier) Verify(ctx context.Context, input Input) (res Result) {
 
 	// One working directory holding everything (pgdata, socket dir,
 	// plaintext) so cleanup and residual recovery have a single target.
-	workDir := filepath.Join(v.baseDir, "verify-"+strconv.FormatInt(time.Now().UnixNano(), 10))
-	if err := os.MkdirAll(workDir, 0o700); err != nil {
+	workDir, err := os.MkdirTemp(v.baseDir, "verify-*")
+	if err != nil {
 		return fail(StatusFailed, "create verify workdir: %v", err)
 	}
 	dataDir := filepath.Join(workDir, "pgdata")
 	sockDir := filepath.Join(workDir, "pgsock")
 	sockDirPrepared := false
+	fallbackSockDir := ""
 	// Unix-domain sockets are capped at 107 bytes INCLUDING the socket name
 	// postgres creates (.s.PGSQL.5432) — a deeply nested base directory
 	// would make every verification fail at startup. Fall back to a short
-	// temp-dir socket location when the natural path cannot fit (found via
-	// the real end-to-end test; the pg.log tail made it diagnosable).
+	// temp-dir socket location when the natural path cannot fit.
 	if len(sockDir)+len("/.s.PGSQL.5432") > 100 {
 		fallback, ferr := os.MkdirTemp("", "sbv-sock-")
 		if ferr != nil {
@@ -197,11 +213,14 @@ func (v *Verifier) Verify(ctx context.Context, input Input) (res Result) {
 			return fail(StatusFailed, "socket path %s exceeds the 107-byte unix-socket limit and the short-path fallback failed: %v", sockDir, ferr)
 		}
 		sockDir = fallback
-		sockDirPrepared = true       // MkdirTemp already created it
-		defer os.RemoveAll(fallback) // outside the workdir: own cleanup
+		fallbackSockDir = fallback
+		sockDirPrepared = true
 	}
 	plainPath := filepath.Join(workDir, "plaintext.dump")
 	if err := os.Mkdir(dataDir, 0o700); err != nil {
+		if fallbackSockDir != "" {
+			_ = os.RemoveAll(fallbackSockDir)
+		}
 		os.RemoveAll(workDir) // partial creation must not leak the first dir (P1-06)
 		return fail(StatusFailed, "create %s: %v", dataDir, err)
 	}
@@ -213,10 +232,10 @@ func (v *Verifier) Verify(ctx context.Context, input Input) (res Result) {
 	}
 	// Cleanup on every exit path. Order: stop the instance FIRST (with its
 	// own bounded context, independent of the run context that may already
-	// be canceled), remove the plaintext next, then the workdir. If the
-	// stop cannot be confirmed, PRESERVE the directory as recovery evidence
-	// and surface the failure — never delete a data directory that a live
-	// postgres may still be writing.
+	// be canceled), remove the plaintext next, then the workdir (and any
+	// fallback socket dir). If the stop cannot be confirmed, PRESERVE the
+	// directory AND socket dir as recovery evidence — never delete files
+	// under a possibly-running postgres.
 	env := minimalEnv(workDir)
 	pgStarted := false
 	preserveWorkDir := false
@@ -233,12 +252,19 @@ func (v *Verifier) Verify(ctx context.Context, input Input) (res Result) {
 					res.Status = StatusFailed
 					res.ErrorMessage = res.Detail
 				}
-				return // keep the workdir as evidence
+				return // keep both workdir and fallbackSockDir untouched
 			}
 		}
-		_ = os.Remove(plainPath) // most sensitive residue first: best-effort wipe when the workdir is kept for diagnosis; failure leaves plaintext only inside the diagnosis dir the operator chose to keep (errcheck tolerated)
+		_ = os.Remove(plainPath)
 		if preserveWorkDir {
+			if fallbackSockDir != "" {
+				_ = os.RemoveAll(fallbackSockDir)
+			}
+			v.prunePreservedDiagnostics(3, workDir)
 			return // keep the evidence (start failure or unconfirmed stop)
+		}
+		if fallbackSockDir != "" {
+			_ = os.RemoveAll(fallbackSockDir)
 		}
 		os.RemoveAll(workDir)
 	}()
@@ -262,9 +288,9 @@ func (v *Verifier) Verify(ctx context.Context, input Input) (res Result) {
 	}
 
 	pgOpts := fmt.Sprintf(
-		"-c listen_addresses= -c unix_socket_directories=%s -c fsync=off -c synchronous_commit=off",
-		sockDir)
-	connStr := fmt.Sprintf("host=%s user=verifier dbname=postgres", sockDir)
+		"-c listen_addresses= -c unix_socket_directories='%s' -c fsync=off -c synchronous_commit=off",
+		strings.ReplaceAll(sockDir, "'", "''"))
+	connStr := fmt.Sprintf("host=%s user=verifier dbname=postgres", pgclient.QuoteConninfo(sockDir))
 
 	// 4) initdb
 	if err := v.run(ctx, env, "initdb", "-D", dataDir, "-A", "trust", "-U", "verifier"); err != nil {
@@ -278,7 +304,7 @@ func (v *Verifier) Verify(ctx context.Context, input Input) (res Result) {
 	// cleanup responsibility begins at the START ATTEMPT, conditioned on the
 	// PID marker, never on the command's exit code (round-3 R2-P1-01).
 	pgCtlCtx, pgCtlCancel := context.WithTimeout(ctx, 30*time.Second)
-	err := v.run(pgCtlCtx, env, "pg_ctl",
+	err = v.run(pgCtlCtx, env, "pg_ctl",
 		"-D", dataDir, "-l", filepath.Join(dataDir, "pg.log"),
 		"-o", pgOpts, "-w", "start")
 	pgCtlCancel()
@@ -299,6 +325,15 @@ func (v *Verifier) Verify(ctx context.Context, input Input) (res Result) {
 	}
 	pgStarted = true
 
+	// 5b) Major-version compatibility check: an embedded PG older than the
+	// source major version cannot restore its archive cleanly ('unsupported').
+	if input.SourceMajor > 0 {
+		if embMajor := v.embeddedMajor(ctx, env, sockDir); embMajor > 0 && input.SourceMajor > embMajor {
+			return fail(StatusUnsupported,
+				"embedded PG %d cannot verify archive from newer PostgreSQL %d", embMajor, input.SourceMajor)
+		}
+	}
+
 	// 6) Extension availability — BEFORE restoring: a manifest requiring
 	// extensions this PG build cannot provide is 'unsupported', not a
 	// restore failure (P1-08 classification).
@@ -313,9 +348,15 @@ func (v *Verifier) Verify(ctx context.Context, input Input) (res Result) {
 		}
 	}
 
-	// 7) pg_restore --exit-on-error
-	if err := v.run(ctx, env, "pg_restore",
-		"--dbname="+connStr, "--exit-on-error", "--no-owner", plainPath); err != nil {
+	// 7) pg_restore --exit-on-error (with Supabase profile TOC filtering when applicable).
+	restoreArgs := []string{"--dbname=" + connStr, "--exit-on-error", "--no-owner"}
+	if input.Platform == "supabase" {
+		if tocPath, terr := v.filteredSupabaseTOC(ctx, env, workDir, plainPath); terr == nil && tocPath != "" {
+			restoreArgs = append(restoreArgs, "--use-list="+tocPath)
+		}
+	}
+	restoreArgs = append(restoreArgs, plainPath)
+	if err := v.run(ctx, env, "pg_restore", restoreArgs...); err != nil {
 		return fail(StatusFailed, "pg_restore: %v (target may be partially restored; instance is discarded)", err)
 	}
 
@@ -470,19 +511,101 @@ func (v *Verifier) logTail(dataDir string) string {
 	return strings.TrimSpace(s)
 }
 
-// postmasterPresent reports whether a PID marker exists in the data
-// directory. Any stat error OTHER than a definitive absence is treated as
-// PRESENT (conservative): a failure to check must not cause a live
-// instance's data directory to be deleted (round-3 review on fileExists).
+// stalePIDGrace is the minimum age of a postmaster.pid before an ESRCH PID
+// probe can classify it as stale, protecting freshly created / half-written
+// lock files during PostgreSQL startup.
+const stalePIDGrace = 10 * time.Second
+
+// postmasterPresent reports whether a live postmaster may still own dataDir.
+// Conservative by default: any stat error other than ENOENT, a freshly written
+// lock file, an empty/unparseable PID, or EPERM from kill(pid, 0) is treated
+// as PRESENT. Only a lock file older than stalePIDGrace whose parsed PID
+// definitively returns ESRCH (no such process) is classified as stale.
 func postmasterPresent(dataDir string) bool {
-	_, err := os.Stat(filepath.Join(dataDir, "postmaster.pid"))
-	if err == nil {
+	pidPath := filepath.Join(dataDir, "postmaster.pid")
+	st, err := os.Stat(pidPath)
+	if err != nil {
+		return !os.IsNotExist(err)
+	}
+	if time.Since(st.ModTime()) < stalePIDGrace {
 		return true
 	}
-	if os.IsNotExist(err) {
-		return false
+	raw, err := os.ReadFile(pidPath)
+	if err != nil {
+		return true
 	}
-	return true // cannot rule out a live instance — treat as present
+	firstLine, _, _ := strings.Cut(string(raw), "\n")
+	pid, err := strconv.Atoi(strings.TrimSpace(firstLine))
+	if err != nil || pid <= 0 {
+		return true
+	}
+	if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
+		return false // definitively dead stale postmaster.pid
+	}
+	return true
+}
+
+func (v *Verifier) prunePreservedDiagnostics(keep int, excludeDir string) {
+	entries, err := os.ReadDir(v.baseDir)
+	if err != nil {
+		return
+	}
+	type diagDir struct {
+		path  string
+		mtime time.Time
+	}
+	var dirs []diagDir
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), "verify-") {
+			continue
+		}
+		p := filepath.Join(v.baseDir, e.Name())
+		if p == excludeDir || postmasterPresent(filepath.Join(p, "pgdata")) {
+			continue
+		}
+		if info, ierr := e.Info(); ierr == nil {
+			dirs = append(dirs, diagDir{path: p, mtime: info.ModTime()})
+		}
+	}
+	if len(dirs) <= keep {
+		return
+	}
+	sort.Slice(dirs, func(i, j int) bool { return dirs[i].mtime.After(dirs[j].mtime) })
+	for _, d := range dirs[keep:] {
+		_ = os.RemoveAll(d.path)
+	}
+}
+
+func (v *Verifier) embeddedMajor(ctx context.Context, env []string, sockDir string) int {
+	out, err := v.runOutput(ctx, env, "psql",
+		"-h", sockDir, "-U", "verifier", "-d", "postgres", "-X", "-At", "-c",
+		`SELECT current_setting('server_version_num')::int / 10000`)
+	if err != nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(strings.TrimSpace(out))
+	return n
+}
+
+func (v *Verifier) filteredSupabaseTOC(ctx context.Context, env []string, workDir, plainPath string) (string, error) {
+	toc, err := v.runOutput(ctx, env, "pg_restore", "--list", plainPath)
+	if err != nil {
+		return "", err
+	}
+	var out strings.Builder
+	for line := range strings.SplitSeq(toc, "\n") {
+		if strings.Contains(line, " ACL graphql_public FUNCTION graphql(") ||
+			strings.Contains(line, " ACL graphql_public FUNCTION get_schema_version(") {
+			continue
+		}
+		out.WriteString(line)
+		out.WriteByte('\n')
+	}
+	tocPath := filepath.Join(workDir, "restore.toc")
+	if err := os.WriteFile(tocPath, []byte(out.String()), 0o600); err != nil {
+		return "", err
+	}
+	return tocPath, nil
 }
 
 // hashFile streams the file and compares it to the expected hex digest,
@@ -702,11 +825,21 @@ func (b *boundedBuffer) String() string {
 }
 
 // runOutput executes a command with the whitelisted environment and returns
-// its trimmed, bounded combined stdout/stderr.
+// its trimmed, bounded combined stdout/stderr. Commands run in their own
+// process group with a bounded WaitDelay so grandchildren cannot hold pipes
+// open indefinitely on timeout/cancellation.
 func (v *Verifier) runOutput(ctx context.Context, env []string, name string, args ...string) (string, error) {
 	full := filepath.Join(v.pgBin, name)
 	cmd := exec.CommandContext(ctx, full, args...)
 	cmd.Env = env
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	cmd.WaitDelay = 5 * time.Second
 	bb := newBoundedBuffer(64 * 1024)
 	cmd.Stdout = bb
 	cmd.Stderr = bb

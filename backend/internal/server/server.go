@@ -17,18 +17,21 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"runtime/debug"
 	"strings"
 	"time"
 
 	"github.com/web-casa/supacove/backend/internal/agekey"
 	"github.com/web-casa/supacove/backend/internal/jobs"
+	"github.com/web-casa/supacove/backend/internal/outbox"
 
 	"github.com/go-chi/chi/v5"
 	chimw "github.com/go-chi/chi/v5/middleware"
 	"github.com/web-casa/supacove/backend/internal/api"
 	"github.com/web-casa/supacove/backend/internal/auth"
 	"github.com/web-casa/supacove/backend/internal/config"
+	"github.com/web-casa/supacove/backend/internal/crypto"
 	"github.com/web-casa/supacove/backend/internal/db"
 	"github.com/web-casa/supacove/backend/internal/i18n"
 	"github.com/web-casa/supacove/backend/internal/limiter"
@@ -66,16 +69,18 @@ type BuildInfo struct {
 }
 
 type Server struct {
-	store      *db.Store
-	auth       *auth.Store
-	cfg        *config.Config
-	key        []byte // application master secret; CSRF tokens are HMAC-bound to sessions with it
-	lim        *limiter.Limiter
-	log        *slog.Logger
-	build      BuildInfo
-	started    time.Time
-	runner     *jobs.Runner // backup kernel (Phase 2); may be nil in pure-API tests
-	stagingDir string
+	store         *db.Store
+	auth          *auth.Store
+	cfg           *config.Config
+	key           []byte // application master secret (AES-GCM & legacy v1 CSRF verification)
+	csrfKey       []byte // HKDF-derived subkey dedicated to v2 CSRF HMACs
+	lim           *limiter.Limiter
+	log           *slog.Logger
+	build         BuildInfo
+	started       time.Time
+	runner        *jobs.Runner // backup kernel (Phase 2); may be nil in pure-API tests
+	stagingDir    string
+	webhookClient *http.Client // shared SSRF-bounded client for synchronous webhook tests
 }
 
 // recipientFor reads the configured age recipient from settings (protocol B).
@@ -130,10 +135,23 @@ func (s *Server) SetRunner(r *jobs.Runner, stagingDir string) {
 func (s *Server) Runner() *jobs.Runner { return s.runner }
 
 func New(store *db.Store, authStore *auth.Store, cfg *config.Config, key []byte, lim *limiter.Limiter, log *slog.Logger, build BuildInfo) *Server {
-	return &Server{
-		store: store, auth: authStore, cfg: cfg, key: key, lim: lim,
-		log: log, build: build, started: time.Now(),
+	csrfKey, err := crypto.DeriveSubkey(key, "supacove-csrf-v2")
+	if err != nil {
+		// Fallback only for degenerate test keys shorter than 32 bytes.
+		csrfKey = key
 	}
+	return &Server{
+		store: store, auth: authStore, cfg: cfg, key: key, csrfKey: csrfKey, lim: lim,
+		log: log, build: build, started: time.Now(),
+		webhookClient: outbox.DeliveryClient(10 * time.Second),
+	}
+}
+
+func (s *Server) sessionTTL() time.Duration {
+	if s.cfg != nil && s.cfg.SessionTTL > 0 {
+		return s.cfg.SessionTTL
+	}
+	return auth.SessionTTL()
 }
 
 // Router assembles the full HTTP handler.
@@ -142,16 +160,28 @@ func (s *Server) Router() http.Handler {
 	// Response language must be established BEFORE the recoverer: the
 	// recoverer writes the 500 body from its own (outer) request, whose
 	// context never sees what an inner middleware added via WithContext.
-	r.Use(chimw.RequestID, i18n.Middleware, s.requestLogger, s.recoverer, s.secureHeaders)
-	// Only trust X-Forwarded-For from explicitly configured proxy ranges
-	// (review P0-01: unconditional RealIP let any client rotate spoofed
-	// headers to bypass login rate limiting).
+	r.Use(chimw.RequestID, i18n.Middleware, s.requestLogger, s.recoverer, s.secureHeaders, s.longDeadlineForSlowPaths)
+	// Only trust X-Forwarded-For when the DIRECT connection peer
+	// (req.RemoteAddr) belongs to one of the configured trusted proxy CIDRs.
+	// Note: chi's ClientIPFromXFF does NOT check req.RemoteAddr on its own,
+	// so we gate it explicitly here to prevent spoofed XFF from bypassing
+	// login/bootstrap rate limits.
 	if cidrs, err := s.cfg.TrustedProxyCIDRs(); err == nil && len(cidrs) > 0 {
 		prefixes := make([]string, 0, len(cidrs))
 		for _, c := range cidrs {
 			prefixes = append(prefixes, c.String())
 		}
-		r.Use(chimw.ClientIPFromXFF(prefixes...))
+		xffMW := chimw.ClientIPFromXFF(prefixes...)
+		r.Use(func(next http.Handler) http.Handler {
+			wrapped := xffMW(next)
+			return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if peerInCIDRs(req.RemoteAddr, cidrs) {
+					wrapped.ServeHTTP(w, req)
+					return
+				}
+				next.ServeHTTP(w, req)
+			})
+		})
 	}
 	r.NotFound(func(w http.ResponseWriter, req *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", i18n.T(req.Context(), "resource not found", "资源不存在"))
@@ -178,6 +208,20 @@ func (s *Server) Router() http.Handler {
 		},
 	}
 	apiRouter := chi.NewRouter()
+	// Allow HEAD probes on public liveness/readiness endpoints (load balancers,
+	// Caddy/Nginx health checks, curl -I) alongside GET.
+	apiRouter.Head("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+	})
+	apiRouter.Head("/ready", func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if err := s.store.DB.PingContext(req.Context()); err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
 	apiRouter.NotFound(func(w http.ResponseWriter, req *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", i18n.T(req.Context(), "resource not found", "资源不存在"))
 	})
@@ -260,11 +304,44 @@ func (s *Server) secureHeaders(next http.Handler) http.Handler {
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Content-Security-Policy",
-			"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; connect-src 'self'")
+			"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; connect-src 'self'; base-uri 'none'; object-src 'none'; form-action 'self'")
 		h.Set("Cross-Origin-Opener-Policy", "same-origin")
 		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		if !s.cfg.InsecureCookie {
+			h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
 		next.ServeHTTP(w, req)
 	})
+}
+
+// longDeadlineForSlowPaths clears the default http.Server.WriteTimeout on
+// streaming downloads and long-running synchronous operational endpoints
+// (reconcile, destination/webhook diagnostic tests) so WriteTimeout protects
+// ordinary control-plane APIs without cutting off large downloads or bucket
+// listings.
+func (s *Server) longDeadlineForSlowPaths(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if isSlowOrStreamingPath(req.URL.Path) {
+			rc := http.NewResponseController(w)
+			_ = rc.SetWriteDeadline(time.Time{})
+		}
+		next.ServeHTTP(w, req)
+	})
+}
+
+func isSlowOrStreamingPath(p string) bool {
+	if strings.HasPrefix(p, "/api/tasks/") &&
+		(strings.HasSuffix(p, "/download") || strings.HasSuffix(p, "/recovery-kit")) {
+		return true
+	}
+	if strings.HasPrefix(p, "/api/destinations/") &&
+		(strings.HasSuffix(p, "/reconcile") || strings.HasSuffix(p, "/test")) {
+		return true
+	}
+	if p == "/api/webhooks/test" || (strings.HasPrefix(p, "/api/webhooks/") && strings.HasSuffix(p, "/test")) {
+		return true
+	}
+	return false
 }
 
 // anonymousAPI lists the (method, path) pairs reachable without a session.
@@ -273,6 +350,10 @@ func (s *Server) secureHeaders(next http.Handler) http.Handler {
 // to a table (review P2-01).
 var anonymousAPI = map[string]map[string]bool{
 	http.MethodGet: {
+		"/api/healthz": true,
+		"/api/ready":   true,
+	},
+	http.MethodHead: {
 		"/api/healthz": true,
 		"/api/ready":   true,
 	},
@@ -492,7 +573,7 @@ func hostPort(scheme, hostport string) (string, string, error) {
 	if ip := net.ParseIP(h); ip != nil {
 		h = ip.String()
 	}
-	return h, effectivePort(scheme, h, p), nil
+	return h, effectivePort(scheme, p), nil
 }
 
 // session resolves the session cookie: (user, rawID, nil) valid; (nil, "", nil)
@@ -509,17 +590,28 @@ func (s *Server) session(req *http.Request) (*auth.User, string, error) {
 	return u, c.Value, nil
 }
 
-// csrfValid checks the header against an HMAC bound to the current session id
-// and the master secret (review P2-01): a stolen CSRF cookie alone is useless
-// without the session, and values are not client-chosen.
+// csrfValid checks the header against an HMAC bound to the current session id.
+// v2 tokens use the HKDF-derived csrfKey; legacy unprefixed tokens (signed
+// directly with s.key before key separation) are accepted during the session
+// transition window and silently upgraded by GET /api/auth/me.
 func (s *Server) csrfValid(sessionRaw string, req *http.Request) bool {
 	if sessionRaw == "" {
 		return false
 	}
-	return auth.SecureEqual(s.csrfToken(sessionRaw), req.Header.Get(csrfHeader))
+	got := req.Header.Get(csrfHeader)
+	if auth.SecureEqual(s.csrfToken(sessionRaw), got) {
+		return true
+	}
+	return auth.SecureEqual(s.legacyCSRFToken(sessionRaw), got)
 }
 
 func (s *Server) csrfToken(sessionRaw string) string {
+	mac := hmac.New(sha256.New, s.csrfKey)
+	mac.Write([]byte("csrf:v2:" + sessionRaw))
+	return "v2." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func (s *Server) legacyCSRFToken(sessionRaw string) string {
 	mac := hmac.New(sha256.New, s.key)
 	mac.Write([]byte("csrf:" + sessionRaw))
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
@@ -533,7 +625,6 @@ const (
 	ctxUser ctxKey = iota
 	ctxCookies
 	ctxSessionRaw
-	ctxClientIP
 )
 
 func withUser(ctx context.Context, u *auth.User) context.Context {
@@ -545,13 +636,12 @@ func userFrom(ctx context.Context) *auth.User {
 	return u
 }
 
-// cookieJar injects a cookie recorder and the client IP so strict handlers
-// (which only receive a request) can set cookies and rate-limit by source.
+// cookieJar injects a cookie recorder so strict handlers (which only receive
+// a request) can set cookies.
 func (s *Server) cookieJar(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		jar := &cookieJar{w: w}
 		ctx := context.WithValue(req.Context(), ctxCookies, jar)
-		ctx = context.WithValue(ctx, ctxClientIP, s.clientIP(req))
 		next.ServeHTTP(w, req.WithContext(ctx))
 	})
 }
@@ -569,18 +659,55 @@ func jarFrom(ctx context.Context) *cookieJar {
 	return jar
 }
 
-// clientIP returns the connection peer, or the X-Forwarded-For result when the
-// peer itself is a trusted proxy (chi ClientIPFromXFF has already evaluated
-// that and stashed it in the context).
-func (s *Server) clientIP(req *http.Request) string {
-	if ip := chimw.GetClientIP(req.Context()); ip != "" {
-		return ip
-	}
-	host, _, err := net.SplitHostPort(req.RemoteAddr)
+func peerInCIDRs(remoteAddr string, cidrs []*net.IPNet) bool {
+	host, _, err := net.SplitHostPort(remoteAddr)
 	if err != nil {
-		return req.RemoteAddr
+		host = remoteAddr
 	}
-	return host
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	ip := net.IP(addr.Unmap().AsSlice())
+	for _, cidr := range cidrs {
+		if cidr.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// clientIP returns the normalized rate-limit key for the client: unmapped
+// IPv4, or the /64 prefix for IPv6 (so a single /64 allocation cannot rotate
+// across 2^64 independent rate-limit buckets).
+func (s *Server) clientIP(req *http.Request) string {
+	raw := chimw.GetClientIP(req.Context())
+	if raw == "" {
+		host, _, err := net.SplitHostPort(req.RemoteAddr)
+		if err != nil {
+			raw = req.RemoteAddr
+		} else {
+			raw = host
+		}
+	}
+	addr, err := netip.ParseAddr(raw)
+	if err != nil {
+		return raw
+	}
+	addr = addr.WithZone("").Unmap()
+	if addr.Is6() {
+		return netip.PrefixFrom(addr, 64).Masked().String()
+	}
+	return addr.String()
+}
+
+func (s *Server) csrfCookie(sessionRaw string, ttl time.Duration) *http.Cookie {
+	return &http.Cookie{
+		Name: s.csrfCookieName(), Value: s.csrfToken(sessionRaw), Path: "/",
+		HttpOnly: false, // double submit: the SPA must read it to echo the header
+		Secure:   !s.cfg.InsecureCookie, SameSite: http.SameSiteStrictMode,
+		MaxAge: int(ttl / time.Second),
+	}
 }
 
 func (s *Server) newSessionCookies(sessionRaw string, ttl time.Duration) []*http.Cookie {
@@ -591,12 +718,7 @@ func (s *Server) newSessionCookies(sessionRaw string, ttl time.Duration) []*http
 			HttpOnly: true, Secure: secure, SameSite: http.SameSiteStrictMode,
 			MaxAge: int(ttl / time.Second),
 		},
-		{
-			Name: s.csrfCookieName(), Value: s.csrfToken(sessionRaw), Path: "/",
-			HttpOnly: false, // double submit: the SPA must read it to echo the header
-			Secure:   secure, SameSite: http.SameSiteStrictMode,
-			MaxAge: int(ttl / time.Second),
-		},
+		s.csrfCookie(sessionRaw, ttl),
 	}
 }
 

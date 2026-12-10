@@ -10,8 +10,18 @@ ROWS="${ROWS:-2000000}"            # fixture rows (random payloads = incompressi
 PAYLOAD="${PAYLOAD:-180}"          # payload bytes per row
 PGIMAGE="${PGIMAGE:-postgres:18-alpine}"
 WORK=$(mktemp -d /tmp/sb-capacity.XXXXXX)
-trap 'docker rm -f "$CONTAINER" >/dev/null 2>&1 || true' EXIT
 CONTAINER="sb-capacity-$(date +%s)"
+VDIR=""
+cleanup() {
+  if [ -n "$VDIR" ] && [ -f "$VDIR/data/postmaster.pid" ]; then
+    /usr/lib/postgresql/18/bin/pg_ctl -D "$VDIR/data" -m fast -w stop >/dev/null 2>&1 || true
+  fi
+  if [ -n "$CONTAINER" ]; then
+    docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+  fi
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
 
 echo "== supacove capacity benchmark =="
 echo "rows=$ROWS payload_bytes=$PAYLOAD workdir=$WORK"
@@ -21,10 +31,15 @@ docker run -d --name "$CONTAINER" -e POSTGRES_PASSWORD=cap -e POSTGRES_DB=capdb 
   -p 127.0.0.1::5432 "$PGIMAGE" >/dev/null
 PORT=$(docker port "$CONTAINER" 5432 | head -1 | awk -F: '{print $NF}')
 URI="postgresql://postgres:cap@127.0.0.1:${PORT}/capdb?sslmode=disable"
+READY=0
 for _ in $(seq 60); do
-  if pg_isready -h 127.0.0.1 -p "$PORT" >/dev/null 2>&1; then break; fi
+  if pg_isready -h 127.0.0.1 -p "$PORT" >/dev/null 2>&1; then READY=1; break; fi
   sleep 1
 done
+if [ "$READY" -ne 1 ]; then
+  echo "container never became ready on port $PORT" >&2
+  exit 1
+fi
 echo "container ready on port $PORT"
 
 # 2) Random hex TEXT fixture: true random bytes hex-encoded. zlib still

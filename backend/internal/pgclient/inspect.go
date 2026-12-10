@@ -176,8 +176,44 @@ func CollectDependencies(ctx context.Context, c *ConnInfo) (*Dependencies, error
 // truncates the secret body, so a later whole-secret match no longer finds
 // it — the constraint is enforced by convention and tested, not by magic.
 func SanitizeMessage(msg string) string {
+	msg = redactAgeSecretKeys(msg)
 	msg = redactURIUserinfo(msg)
 	return redactKeywordValues(msg)
+}
+
+// redactAgeSecretKeys scrubs any age private key token (both classic
+// AGE-SECRET-KEY-1… and post-quantum hybrid AGE-SECRET-KEY-PQ-1…) regardless
+// of whether the caller explicitly supplied it via redact.Secrets. Idempotent.
+func redactAgeSecretKeys(msg string) string {
+	const prefix = "age-secret-key-"
+	const marker = "[REDACTED]"
+	lower := asciiLower(msg)
+	if !strings.Contains(lower, prefix) {
+		return msg
+	}
+	var out strings.Builder
+	i := 0
+	for i < len(msg) {
+		j := strings.Index(lower[i:], prefix)
+		if j < 0 {
+			out.WriteString(msg[i:])
+			return out.String()
+		}
+		abs := i + j
+		out.WriteString(msg[i:abs])
+		out.WriteString(marker)
+		e := abs + len(prefix)
+		for e < len(msg) {
+			c := msg[e]
+			if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' {
+				e++
+				continue
+			}
+			break
+		}
+		i = e
+	}
+	return out.String()
 }
 
 // asciiLower folds A-Z only — byte-for-byte length-preserving, unlike
@@ -215,10 +251,20 @@ func redactURIUserinfo(msg string) string {
 			}
 			out.WriteString(msg[i:abs])
 			out.WriteString("postgres-uri://[REDACTED]")
-			// Skip the authority: through the next '/', whitespace, or end.
+			// Skip the authority: if an '@' appears before the next
+			// whitespace, advance past the last '@' first so an unencoded '/'
+			// inside a password cannot prematurely terminate userinfo
+			// redaction, then skip through the next '/', whitespace, or end.
 			authStart := abs + schemeLen
+			wsEnd := authStart
+			for wsEnd < len(msg) && msg[wsEnd] != ' ' && msg[wsEnd] != '\t' && msg[wsEnd] != '\n' && msg[wsEnd] != '\r' {
+				wsEnd++
+			}
 			e := authStart
-			for e < len(msg) && msg[e] != '/' && msg[e] != ' ' && msg[e] != '\t' && msg[e] != '\n' && msg[e] != '\r' {
+			if at := strings.LastIndexByte(msg[authStart:wsEnd], '@'); at >= 0 {
+				e = authStart + at + 1
+			}
+			for e < wsEnd && msg[e] != '/' {
 				e++
 			}
 			i = e // keep the path (dbname)

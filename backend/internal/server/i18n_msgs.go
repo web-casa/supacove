@@ -37,6 +37,8 @@ func authMsg(ctx context.Context, err error) string {
 func webhookURLMsg(ctx context.Context, err error) string {
 	msg := err.Error()
 	switch msg {
+	case "redacted placeholder URL cannot be submitted; enter a full URL":
+		return i18n.T(ctx, msg, "不能提交脱敏占位 URL，请输入完整 URL")
 	case "URL scheme must be http or https":
 		return i18n.T(ctx, msg, "URL 协议必须是 http 或 https")
 	case "URL must include a host":

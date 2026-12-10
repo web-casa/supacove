@@ -16,16 +16,21 @@ IMAGE="${1:-supacove:runtime-spike}"
 ROWS="${ROWS:-100000}"
 OUT="${OUT:-$(mktemp -d)}"
 mkdir -p "$OUT"
-# The container's UID 10001 must traverse this directory (mktemp -d is 0700).
-chmod 777 "$OUT"
+# Rows count must be a plain integer before generating inner.sh.
+case "$ROWS" in ""|*[!0-9]*) echo "ROWS must be an integer" >&2; exit 1 ;; esac
+# The container's UID 10001 must traverse and write evidence files here;
+# use sticky bit (1777) rather than plain 777 so other local users cannot
+# unlink or replace files owned by this run.
+chmod 1777 "$OUT"
 chmod 644 "$OUT"/*.sh 2>/dev/null || true
 echo "artifacts (kept): $OUT" >&2
 
 # ---------------------------------------------------------------------------
 # Inner script: runs inside the container as UID 10001.
 # ---------------------------------------------------------------------------
-cat > "$OUT/inner.sh" <<'INNER'
-set -eu
+{
+  printf 'set -eu\nROWS_INT=%s\n' "$ROWS"
+  cat <<'INNER'
 export PATH="/usr/lib/postgresql/18/bin:$PATH"
 echo "identity: $(id -u):$(id -g)"
 
@@ -134,17 +139,14 @@ LEFT=$(ls -A /tmp | grep -cE "pgdata|pgsock|dump|pg.log" || true)
 echo "stop+cleanup: OK (verified); wall time: $((T1-T0))s"
 echo SPIKE_OK
 INNER
-
-# Rows count is injected as a plain integer (already validated numeric).
-case "$ROWS" in ""|*[!0-9]*) echo "ROWS must be an integer" >&2; exit 1 ;; esac
-sed -i "3i ROWS_INT=$ROWS" "$OUT/inner.sh"
+} > "$OUT/inner.sh"
 grep -q "^ROWS_INT=$ROWS$" "$OUT/inner.sh" || { echo "internal error: ROWS_INT injection failed" >&2; exit 1; }
 # Permissions are set AFTER all files exist, explicitly, because the
 # container's UID 10001 is not the file owner and a strict host umask can
 # leave 0600 scripts unreadable (review round 6, R6-P2-01).
-# 777: the container UID 10001 must BOTH traverse and write evidence files
-# here; scripts stay 644 and are never written from inside the container.
-chmod 777 "$OUT" || { echo "cannot open artifact dir to the container UID" >&2; exit 1; }
+# 1777 (sticky bit): the container UID 10001 must traverse and write evidence
+# files here; scripts stay 644 and cannot be unlinked by other local users.
+chmod 1777 "$OUT" || { echo "cannot open artifact dir to the container UID" >&2; exit 1; }
 chmod 644 "$OUT/inner.sh" || { echo "cannot make inner.sh readable" >&2; exit 1; }
 
 echo "Running embedded-PG spike in [$IMAGE] as UID 10001..."

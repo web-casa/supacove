@@ -56,8 +56,8 @@ func TestStandaloneRestoreWithoutApplicationState(t *testing.T) {
 		t.Skipf("no host pg_dump for server major %d: %v", tr.ServerMajor, cerr)
 	}
 
-	// --- the ONLY key material: generated and stored OUTSIDE any app state ---
-	identity, recipient, err := agekey.Generate()
+	// --- the ONLY key material: classic X25519 works on any host age >= 1.0 ---
+	identity, recipient, err := agekey.GenerateClassic()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,8 @@ func TestStandaloneRestoreWithoutApplicationState(t *testing.T) {
 		Platform:         platform.Generic,
 		ArtifactFileName: artifactName,
 		SHA256:           res.SHA256,
-		KeyID:            "standalone-key",
+		KeyID:            agekey.Fingerprint(recipient),
+		Recipient:        recipient,
 	}, 1)
 	scriptPath := filepath.Join(vault, "restore.sh")
 	if err := os.WriteFile(scriptPath, []byte(kit), 0o700); err != nil {
@@ -183,4 +184,102 @@ func TestStandaloneRestoreWithoutApplicationState(t *testing.T) {
 	if strings.TrimSpace(string(got)) != "0" {
 		t.Errorf("tampered restore must stop before pg_restore; target has %s tables", strings.TrimSpace(string(got)))
 	}
+
+	// Post-quantum hybrid branch (ML-KEM-768 + X25519): always verify Go
+	// DecryptStream roundtrip and either full restore.sh execution (when host
+	// age >= 1.3.0) or explicit exit-3 version refusal (when host age < 1.3.0).
+	pqID, pqRcp, err := agekey.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pqRes, pqErr := cfg.Run(context.Background(), 9002, dumper.Target{
+		Conn:        ci,
+		Recipient:   pqRcp,
+		ServerMajor: tr.ServerMajor,
+	})
+	if pqErr != nil {
+		t.Fatalf("PQ standalone dump: %v", pqErr)
+	}
+	pqCipher, err := os.ReadFile(pqRes.ArtifactPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plainCheck strings.Builder
+	if err := agekey.DecryptStream(pqID, strings.NewReader(string(pqCipher)), &plainCheck); err != nil || plainCheck.Len() == 0 {
+		t.Fatalf("Go PQ DecryptStream failed: err=%v len=%d", err, plainCheck.Len())
+	}
+	pqVault := t.TempDir()
+	pqName := "backup-pq.dump.age"
+	if err := os.WriteFile(filepath.Join(pqVault, pqName), pqCipher, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pqIDFile := filepath.Join(pqVault, "pq-identity.txt")
+	if err := os.WriteFile(pqIDFile, []byte(pqID+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pqKit := recovery.GenerateRestoreScriptWithTables(recovery.KitInput{
+		BackupUUID:       "standalone-pq",
+		Platform:         platform.Generic,
+		ArtifactFileName: pqName,
+		SHA256:           pqRes.SHA256,
+		KeyID:            agekey.Fingerprint(pqRcp),
+		Recipient:        pqRcp,
+	}, 1)
+	pqScript := filepath.Join(pqVault, "restore.sh")
+	if err := os.WriteFile(pqScript, []byte(pqKit), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pqDB := fmt.Sprintf("standalone_pq_%d", time.Now().UnixNano()%1e6)
+	if out3, cerr := exec.Command("docker", "exec", pgContainer, "psql", "-U", "postgres",
+		"-c", "CREATE DATABASE "+pqDB).CombinedOutput(); cerr != nil {
+		t.Fatalf("create pq target db: %v: %s", cerr, out3)
+	}
+	pqTarget := fmt.Sprintf("postgresql://postgres@%s/%s?sslmode=disable", hostPort, pqDB)
+	pqCmd := exec.Command("sh", pqScript, pqTarget, filepath.Join(pqVault, pqName))
+	pqCmd.Dir = pqVault
+	pqCmd.Env = append(os.Environ(), "AGE_IDENTITY_FILE="+pqIDFile, "PGPASSWORD="+ci.Password)
+	pqOut, pqRunErr := pqCmd.CombinedOutput()
+	if hostAgeSupportsPQ() {
+		if pqRunErr != nil {
+			t.Fatalf("PQ standalone restore failed on age >= 1.3.0: %v\n%s", pqRunErr, pqOut)
+		}
+		if !strings.Contains(string(pqOut), "Restored 1 user tables.") {
+			t.Fatalf("PQ restore output missing table-count gate:\n%s", pqOut)
+		}
+	} else {
+		var pqEE *exec.ExitError
+		if !errors.As(pqRunErr, &pqEE) || pqEE.ExitCode() != 3 || !strings.Contains(string(pqOut), "1.3.0") {
+			t.Fatalf("expected exit 3 version refusal on host age < 1.3.0, got err=%v\n%s", pqRunErr, pqOut)
+		}
+	}
+}
+
+func hostAgeSupportsPQ() bool {
+	out, err := exec.Command("age", "--version").CombinedOutput()
+	if err != nil {
+		return false
+	}
+	for _, tok := range strings.Fields(string(out)) {
+		v := strings.TrimPrefix(tok, "v")
+		base, pre, _ := strings.Cut(strings.Split(v, "+")[0], "-")
+		parts := strings.Split(base, ".")
+		if len(parts) < 2 {
+			continue
+		}
+		var maj, min, patch int
+		if _, err := fmt.Sscanf(parts[0], "%d", &maj); err != nil {
+			continue
+		}
+		if _, err := fmt.Sscanf(parts[1], "%d", &min); err != nil {
+			continue
+		}
+		if len(parts) >= 3 {
+			_, _ = fmt.Sscanf(parts[2], "%d", &patch)
+		}
+		if maj > 1 || (maj == 1 && min > 3) || (maj == 1 && min == 3 && (patch > 0 || pre == "")) {
+			return true
+		}
+		return false
+	}
+	return false
 }

@@ -1,19 +1,26 @@
-# Build context filter: keep host state out of image builds (review P1-15).
+# Build context filter: keep host state and secrets out of image builds.
+# Note: patterns without '/' match only the context root; use '**/' for nested paths.
 .git
 .github
 **/node_modules
+**/data
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/*.key
+**/*.lock
 frontend/dist
 frontend/*.tsbuildinfo
+frontend/test-results
+frontend/playwright-report
 backend/internal/web/dist
 backend/internal/web/dist/**
 bin
-data
+dist
 docs
+docs-site
 e2e
 scripts
-*.db
-*.db-wal
-*.db-shm
 .env*
 *.md
 !README.md

@@ -62,6 +62,10 @@ type Config struct {
 	// VerifyPGBin overrides the PostgreSQL server binary directory used by
 	// the embedded verifier. Empty auto-detects /usr/lib/postgresql/<maj>/bin.
 	VerifyPGBin string
+	// VerifyTimeout is the wall-clock budget for one automatic restore
+	// verification run (SB_VERIFY_TIMEOUT; default 5m). Larger databases
+	// with heavy index builds can raise this budget.
+	VerifyTimeout time.Duration
 	// JobTimeout is the wall-clock budget for one backup job — dump, upload
 	// and read-back (restore verification carries its own). Global
 	// concurrency is 1, so a single hung job would stall every database's
@@ -103,6 +107,14 @@ func Load() (*Config, error) {
 		}
 		jobTimeout = d
 	}
+	verifyTimeout := 5 * time.Minute
+	if v := os.Getenv("SB_VERIFY_TIMEOUT"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 {
+			return nil, fmt.Errorf("invalid SB_VERIFY_TIMEOUT %q: must be a positive duration like 5m or 30m", v)
+		}
+		verifyTimeout = d
+	}
 	failedTTLHours := 72
 	if v := os.Getenv("SB_FAILED_ARTIFACT_TTL_HOURS"); v != "" {
 		n, err := strconv.Atoi(v)
@@ -129,6 +141,7 @@ func Load() (*Config, error) {
 		VerifyEnabled:          envBool("SB_VERIFY_ENABLED"),
 		VerifyIdentityFile:     os.Getenv("SB_VERIFY_IDENTITY_FILE"),
 		VerifyPGBin:            os.Getenv("SB_VERIFY_PGBIN"),
+		VerifyTimeout:          verifyTimeout,
 		BootstrapTokenTTL:      15 * time.Minute,
 		SessionTTL:             7 * 24 * time.Hour,
 	}

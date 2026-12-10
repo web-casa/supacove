@@ -18,9 +18,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/web-casa/supacove/backend/internal/netguard"
 )
 
 // Platforms with configuration presets.
@@ -45,10 +49,40 @@ type Config struct {
 }
 
 var (
-	bucketRe   = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
-	prefixRe   = regexp.MustCompile(`^[A-Za-z0-9/_.\-]*$`)
-	endpointRe = regexp.MustCompile(`^https?://[A-Za-z0-9.\-]+(:[0-9]{1,5})?$`)
+	bucketRe = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
+	prefixRe = regexp.MustCompile(`^[A-Za-z0-9/_.\-]*$`)
 )
+
+func validateEndpoint(raw string) (string, error) {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", errors.New("endpoint must be a valid http(s)://host[:port] URL")
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return "", errors.New("endpoint scheme must be http or https")
+	}
+	if u.User != nil {
+		return "", errors.New("endpoint must not contain credentials")
+	}
+	if u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return "", errors.New("endpoint must not contain a path, query, or fragment")
+	}
+	host := u.Hostname()
+	if host == "" {
+		return "", errors.New("endpoint is missing a host")
+	}
+	if p := u.Port(); p != "" {
+		n, perr := strconv.Atoi(p)
+		if perr != nil || n < 1 || n > 65535 {
+			return "", errors.New("endpoint port must be between 1 and 65535")
+		}
+	}
+	if err := netguard.CheckHost(host); err != nil {
+		return "", err
+	}
+	return trimmed, nil
+}
 
 // Validate normalizes and validates the configuration.
 func (c *Config) Validate() error {
@@ -59,15 +93,20 @@ func (c *Config) Validate() error {
 		return errors.New("bucket name is not a valid S3 bucket name (3-63 chars, lowercase letters/digits/dot/dash)")
 	}
 	if c.Platform == PlatformR2 || c.Platform == PlatformB2 {
-		if !endpointRe.MatchString(strings.TrimRight(c.Endpoint, "/")) {
+		if strings.TrimSpace(c.Endpoint) == "" {
 			return errors.New("endpoint is required for r2/b2 (https://host[:port])")
 		}
-		c.Endpoint = strings.TrimRight(c.Endpoint, "/")
-	} else if c.Endpoint != "" {
-		if !endpointRe.MatchString(strings.TrimRight(c.Endpoint, "/")) {
-			return errors.New("endpoint must be http(s)://host[:port] when set")
+		norm, err := validateEndpoint(c.Endpoint)
+		if err != nil {
+			return err
 		}
-		c.Endpoint = strings.TrimRight(c.Endpoint, "/")
+		c.Endpoint = norm
+	} else if c.Endpoint != "" {
+		norm, err := validateEndpoint(c.Endpoint)
+		if err != nil {
+			return err
+		}
+		c.Endpoint = norm
 	}
 	switch {
 	case c.Platform == PlatformR2:

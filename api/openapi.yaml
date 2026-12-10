@@ -3,7 +3,8 @@ info:
   title: SupaCove API
   version: 0.1.0
   description: |
-    SupaCove control-plane API (Phase 1 scope: health, bootstrap, auth).
+    SupaCove control-plane API. Every protected mutation requires an
+    authenticated session cookie and matching X-CSRF-Token header.
 
     Contract-first: this file is the single source of truth. Server types are
     generated with oapi-codegen (strict server), frontend types with
@@ -628,6 +629,11 @@ paths:
       responses:
         "200":
           description: The ciphertext bytes.
+          headers:
+            Content-Disposition:
+              description: Attachment filename for the ciphertext download.
+              schema:
+                type: string
           content:
             application/octet-stream:
               schema: { type: string, format: binary }
@@ -656,6 +662,11 @@ paths:
       responses:
         "200":
           description: The recovery kit script.
+          headers:
+            Content-Disposition:
+              description: Attachment filename for the restore.sh kit.
+              schema:
+                type: string
           content:
             text/x-shellscript:
               schema: { type: string, format: binary }
@@ -818,6 +829,36 @@ paths:
                 $ref: "#/components/schemas/Error"
         "500":
           $ref: "#/components/responses/Internal"
+  /webhooks/{id}/test:
+    post:
+      operationId: testWebhookById
+      summary: Synchronously deliver a test event to a saved webhook by id.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      responses:
+        "200":
+          description: Delivered.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebhookTestResult"
+        "404":
+          description: Unknown id.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: Delivery failed (status/rejection).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebhookTestResult"
+        "500":
+          $ref: "#/components/responses/Internal"
   /webhooks/test:
     post:
       operationId: testWebhook
@@ -921,9 +962,11 @@ components:
         heartbeatUrl:
           type: string
           description: >
-            Dead-man switch URL (http/https). Empty inherits the process
+            Redacted display value of the dead-man switch URL (scheme://host/***
+            when configured, encrypted at rest). Empty inherits the process
             fallback (SB_HEARTBEAT_URL); the reserved value "-" explicitly
-            disables the heartbeat for this database.
+            disables the heartbeat for this database. Omit this field in PUT to
+            preserve the stored URL unchanged.
         heartbeatPeriodHours:
           type: integer
           description: >
@@ -983,7 +1026,10 @@ components:
           type: string
         url:
           type: string
-          description: Returned only to the authenticated admin; never logged by the server.
+          description: >
+            Redacted display value of the webhook URL (scheme://host/***,
+            encrypted at rest). Never logged by the server; use
+            POST /webhooks/{id}/test to test a saved target.
         events:
           type: array
           items:
@@ -1406,8 +1452,8 @@ components:
         recipient:
           type: string
           minLength: 20
-          maxLength: 200
-          description: age recipient string (age1…).
+          maxLength: 4096
+          description: age recipient string (age1… classic X25519 or age1pq1… ML-KEM-768 + X25519 post-quantum hybrid).
     Database:
       type: object
       required: [id, name, platform, envTag, serverVersion, sslMode, createdAt, updatedAt]

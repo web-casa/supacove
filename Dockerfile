@@ -4,10 +4,12 @@
 # stage — a plain `docker build` cannot pick up anything else):
 #   docker build -t supacove .                    # defaults to runtime
 #   docker build --target runtime -t supacove .   # explicit, for scripts
-# The ADR-004 experiment image (release runtime + PG server binaries) lives in
-# Dockerfile.spike and must never ship; compose and CI pin target: runtime.
+# The release `runtime` stage bundles PostgreSQL 14–19 clients and the PG 18
+# server binaries for optional embedded restore verification (disabled unless
+# SB_VERIFY_ENABLED=1; PG 19 sources classify as 'unsupported' on the PG 18
+# verifier). `Dockerfile.spike` is kept only for the ADR-004 spike.
 
-ARG GO_VERSION=1.26
+ARG GO_VERSION=1.27.4
 
 FROM node:22-bookworm-slim AS frontend
 WORKDIR /src
@@ -22,6 +24,7 @@ ARG COMMIT=unknown
 ARG BUILD_DATE=unknown
 WORKDIR /src
 COPY go.mod go.sum ./
+RUN go mod download
 COPY backend/ ./backend/
 COPY api/ ./api/
 # The Go build embeds the SPA; provide it at the embed location.
@@ -33,10 +36,11 @@ RUN CGO_ENABLED=0 go build -trimpath \
 
 FROM debian:bookworm-slim AS runtime
 # PostgreSQL clients from PGDG (bookworm's own repo tops out below 18), plus
-# the PG 18 SERVER for the embedded restore verifier (ADR-004). The verifier
-# stays DISABLED unless the administrator sets SB_VERIFY_ENABLED=1 and
-# supplies the age identity (phase-5 review P1-04: shipping the binaries is
-# what makes the documented feature actually usable in the release image).
+# the PG 18 SERVER for the embedded restore verifier (ADR-004). Multi-version
+# client matrix per dev-plan §0: the kernel picks the client matching the
+# SERVER major (same major preferred; never older than the server). The
+# verifier stays DISABLED unless the administrator sets SB_VERIFY_ENABLED=1
+# and supplies the age identity (phase-5 review P1-04).
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl ca-certificates gnupg \
     && install -d /usr/share/postgres-common/pgdg \
@@ -47,12 +51,11 @@ RUN apt-get update \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
        ca-certificates tzdata \
-       # Multi-version client matrix per dev-plan §0: the kernel picks the
-       # client matching the SERVER major (same major preferred; never older
-       # than the server).
        postgresql-client-14 postgresql-client-15 postgresql-client-16 \
-       postgresql-client-17 postgresql-client-18 \
+       postgresql-client-17 postgresql-client-18 postgresql-client-19 \
        postgresql-18 \
+    && (pg_dropcluster --stop 18 main || true) \
+    && /usr/lib/postgresql/19/bin/pg_dump --version \
     && apt-get purge -y curl gnupg \
     && apt-get autoremove -y \
     && rm -rf /var/lib/apt/lists/*

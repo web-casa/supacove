@@ -24,10 +24,13 @@ package jobs
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/web-casa/supacove/backend/internal/crypto"
 )
 
 // heartbeatDecision captures why a success ping was (not) sent — logged so
@@ -54,19 +57,35 @@ func (r *Runner) heartbeatFor(dbID int64, dumpStart time.Time, remoteCommitted, 
 	if err != nil {
 		return dec // row vanished: silent no-op
 	}
-	url := strings.TrimSpace(dbURL)
-	if url == "-" {
+	raw := strings.TrimSpace(dbURL)
+	if raw == "-" {
 		dec.disabled = true
 		dec.skip = "heartbeat explicitly disabled for this database"
 		return dec
 	}
-	if url == "" {
-		url = strings.TrimSpace(r.heartbeatURL) // process fallback
+	var resolvedURL string
+	if raw != "" {
+		plain, derr := crypto.DecryptSecretString(r.key, raw)
+		if derr != nil {
+			r.log.Error("heartbeat URL decryption failed; re-enter heartbeatUrl in schedule",
+				"database_id", dbID, "err", derr)
+			dec.skip = "heartbeat URL could not be decrypted with current master key"
+			return dec
+		}
+		resolvedURL = strings.TrimSpace(plain)
 	}
-	if url == "" {
+	if resolvedURL == "-" {
+		dec.disabled = true
+		dec.skip = "heartbeat explicitly disabled for this database"
+		return dec
+	}
+	if resolvedURL == "" {
+		resolvedURL = strings.TrimSpace(r.heartbeatURL) // process fallback
+	}
+	if resolvedURL == "" {
 		return dec // no heartbeat configured
 	}
-	dec.url = url
+	dec.url = resolvedURL
 
 	// A backup that is not remotely committed did not reach the durability
 	// level a dead-man switch should vouch for — UNLESS the database is
@@ -98,12 +117,22 @@ func (r *Runner) heartbeatFor(dbID int64, dumpStart time.Time, remoteCommitted, 
 // pipeline. last_heartbeat_at records SUCCESSFUL pings only (round-1
 // review P2-03: a failed attempt must not display as a heartbeat).
 func (r *Runner) pingSuccess(dbID int64, dec heartbeatDecision) {
-	if dec.url == "" || dec.skip != "" {
+	if dec.url == "" {
+		if dec.skip != "" {
+			r.log.Debug("heartbeat success ping skipped", "database_id", dbID, "reason", dec.skip)
+		}
+		return
+	}
+	if dec.skip != "" {
 		r.log.Warn("heartbeat success ping skipped", "database_id", dbID, "reason", dec.skip)
 		return
 	}
+	parent := r.lifeCtxSnapshot()
+	if parent == nil {
+		parent = context.Background()
+	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		ctx, cancel := context.WithTimeout(parent, 6*time.Second)
 		defer cancel()
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, dec.url, nil)
 		if err != nil {
@@ -116,12 +145,16 @@ func (r *Runner) pingSuccess(dbID int64, dec heartbeatDecision) {
 			r.log.Error("heartbeat ping failed", "err_type", fmt.Sprintf("%T", err))
 			return
 		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
 		resp.Body.Close()
 		if resp.StatusCode >= 400 {
 			r.log.Error("heartbeat rejected", "status", resp.StatusCode)
 			return
 		}
-		if _, err := r.authDB.Exec(`
+		if parent.Err() != nil {
+			return
+		}
+		if _, err := r.authDB.ExecContext(ctx, `
 			UPDATE databases SET last_heartbeat_at = strftime('%s','now') WHERE id = ?`, dbID); err != nil {
 			r.log.Error("heartbeat timestamp write failed", "database_id", dbID, "err", err)
 		}
@@ -134,11 +167,15 @@ func (r *Runner) pingFail(dbID int64) {
 	if dec.url == "" || dec.disabled {
 		return
 	}
+	parent := r.lifeCtxSnapshot()
+	if parent == nil {
+		parent = context.Background()
+	}
 	// The fail signal ignores the freshness gate (a failing backup is
 	// exactly what the monitor wants to know about), but keeps the
 	// disable marker honored.
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		ctx, cancel := context.WithTimeout(parent, 6*time.Second)
 		defer cancel()
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, withURLPathSuffix(dec.url, "/fail"), nil)
 		if err != nil {
@@ -150,6 +187,7 @@ func (r *Runner) pingFail(dbID int64) {
 			r.log.Error("heartbeat fail ping failed", "err_type", fmt.Sprintf("%T", err))
 			return
 		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
 		resp.Body.Close()
 	}()
 }

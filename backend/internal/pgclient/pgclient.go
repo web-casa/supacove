@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/web-casa/supacove/backend/internal/netguard"
 )
 
 // ErrClass classifies failures into the seven job error classes plus unknown
@@ -73,7 +75,13 @@ func classifyHost(host string) error {
 		if ip.Zone() != "" {
 			return errors.New("IPv6 zone identifiers are not supported")
 		}
+		if err := netguard.CheckAddr(ip); err != nil {
+			return err
+		}
 		return nil
+	}
+	if err := netguard.CheckHost(host); err != nil {
+		return err
 	}
 	if !hostLabelRe.MatchString(host) {
 		return fmt.Errorf("invalid host %q", host)
@@ -163,10 +171,10 @@ func ParseURI(raw string) (*ConnInfo, error) {
 			return nil, fmt.Errorf("unsupported connection parameter %q (only sslmode, connect_timeout, application_name are allowed)", key)
 		}
 	}
+	ci.IsLocal = host == "localhost" || isLoopbackIP(host)
 	if ci.SSLMode == "" {
 		// Round-1 review P1-09: remote targets must choose TLS semantics
 		// explicitly; localhost keeps the comfortable prefer default.
-		ci.IsLocal = host == "localhost" || isLoopbackIP(host)
 		if ci.IsLocal {
 			ci.SSLMode = "prefer"
 		} else {
@@ -224,12 +232,42 @@ func (c *ConnInfo) DSN() string {
 	return strings.Join(parts, " ")
 }
 
+// DSNWithHostaddr returns the libpq conninfo with an explicit hostaddr list
+// (comma-separated resolved IPs validated through netguard). libpq requires
+// the number of host entries to match the number of hostaddr entries, so c.Host
+// is repeated once per IP; this preserves TLS SNI, verify-full hostname checks,
+// and .pgpass host matching while preventing libpq from re-resolving DNS.
+func (c *ConnInfo) DSNWithHostaddr(ips []string) string {
+	if len(ips) == 0 {
+		return c.DSN()
+	}
+	hosts := make([]string, len(ips))
+	for i := range ips {
+		hosts[i] = c.Host
+	}
+	parts := []string{
+		"host=" + QuoteConninfo(strings.Join(hosts, ",")),
+		"hostaddr=" + QuoteConninfo(strings.Join(ips, ",")),
+		"port=" + QuoteConninfo(c.Port),
+		"user=" + QuoteConninfo(c.User),
+		"dbname=" + QuoteConninfo(c.DBName),
+		"sslmode=" + QuoteConninfo(c.SSLMode),
+	}
+	if c.Timeout != "" {
+		parts = append(parts, "connect_timeout="+QuoteConninfo(c.Timeout))
+	}
+	if c.AppName != "" {
+		parts = append(parts, "application_name="+QuoteConninfo(c.AppName))
+	}
+	return strings.Join(parts, " ")
+}
+
 // KeywordView is the credential-free summary safe for logs and APIs.
 func (c *ConnInfo) KeywordView() string {
 	return fmt.Sprintf("%s:%s/%s (user %s, sslmode %s)", c.Host, c.Port, c.DBName, c.User, c.SSLMode)
 }
 
-var pgVersionRe = regexp.MustCompile(`PostgreSQL (\d+)\.`)
+var pgVersionRe = regexp.MustCompile(`PostgreSQL (\d+)(?:\.|beta|rc|$|\s)`)
 
 // ServerMajor extracts the major version from a server version string such
 // as "PostgreSQL 18.4 (Debian ...)".

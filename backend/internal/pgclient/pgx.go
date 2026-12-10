@@ -3,9 +3,13 @@ package pgclient
 import (
 	"context"
 	"fmt"
+	"net"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/web-casa/supacove/backend/internal/netguard"
 )
 
 // pgxAllowedKeys is the second defense line behind URI whitelisting: pgx
@@ -42,10 +46,19 @@ func pgxConfig(c *ConnInfo) (*pgx.ConnConfig, error) {
 		return nil, err
 	}
 	cfg.Password = c.Password
+	cfg.DialFunc = (&net.Dialer{
+		Timeout:   15 * time.Second,
+		KeepAlive: 30 * time.Second,
+		Control:   netguard.DialControl,
+	}).DialContext
 	if cfg.RuntimeParams == nil {
 		cfg.RuntimeParams = map[string]string{}
 	}
-	cfg.RuntimeParams["application_name"] = "supacove"
+	appName := c.AppName
+	if appName == "" {
+		appName = "supacove"
+	}
+	cfg.RuntimeParams["application_name"] = appName
 	return cfg, nil
 }
 

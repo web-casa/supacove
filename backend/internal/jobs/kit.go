@@ -82,6 +82,7 @@ func (r *Runner) BackfillRecoveryKits(ctx context.Context) {
 			ArtifactFileName: m.Archive.FileName,
 			SHA256:           m.Archive.SHA256,
 			KeyID:            m.Archive.Encryption.KeyID,
+			Recipient:        m.Archive.Encryption.Recipient,
 		}, expectedTables)
 		if werr := durableWriteFile(kitPath, []byte(script)); werr != nil {
 			r.log.Error("kit backfill write failed", "job", j.id, "err", werr)

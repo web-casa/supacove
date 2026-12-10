@@ -33,10 +33,7 @@ func (r *Recorder) Record(ctx context.Context, entry Entry) error {
 
 // Entry is one backup's recorded metrics.
 type Entry struct {
-	JobID int64
-	// SourceDBBytes is volume metric 1 (dev-plan §0): the source database's
-	// physical size as reported by the server at dump time. 0 = unknown.
-	SourceDBBytes   int64
+	JobID           int64
 	DatabaseName    string
 	DumpSize        int64 // volume metric 2 (pg_dump archive, compressed)
 	ArtifactSize    int64 // volume metric 3 (age ciphertext)
@@ -86,7 +83,7 @@ func (r *Recorder) Summary(ctx context.Context) (*Summary, error) {
 		       COALESCE(SUM(CASE WHEN status = 'succeeded' THEN 1 END), 0),
 		       COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 END), 0),
 		       COALESCE(SUM(CASE WHEN status = 'canceled' THEN 1 END), 0),
-		       COALESCE(AVG(CASE WHEN status = 'succeeded' THEN duration_secs END), 0),
+		       COALESCE(AVG(CASE WHEN status = 'succeeded' AND duration_secs > 0 THEN duration_secs END), 0),
 		       COALESCE(SUM(CASE WHEN status = 'succeeded' THEN artifact_size END), 0)
 		FROM jobs WHERE status != 'pending' AND status != 'running'`).
 		Scan(&s.TotalJobs, &s.Succeeded, &s.Failed, &s.Canceled,
@@ -100,7 +97,7 @@ func (r *Recorder) Summary(ctx context.Context) (*Summary, error) {
 	dbRows, err := r.db.QueryContext(ctx, `
 		SELECT d.name, COUNT(j.id),
 		       COALESCE(MAX(j.finished_at), 0),
-		       COALESCE(AVG(j.duration_secs), 0),
+		       COALESCE(AVG(CASE WHEN j.duration_secs > 0 THEN j.duration_secs END), 0),
 		       COALESCE(SUM(j.artifact_size), 0)
 		FROM databases d
 		JOIN jobs j ON j.database_id = d.id AND j.status = 'succeeded'

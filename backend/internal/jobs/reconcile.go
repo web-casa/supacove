@@ -45,6 +45,9 @@ func (r *Runner) Reconcile(ctx context.Context, destID int64) (*ReconcileReport,
 	report := &ReconcileReport{
 		DestinationID: destID,
 		GeneratedAt:   time.Now().UTC(),
+		Orphaned:      []string{},
+		Missing:       []string{},
+		Uncommitted:   []string{},
 	}
 
 	objects, err := backend.List(ctx, dest.Prefix)
@@ -88,6 +91,19 @@ func (r *Runner) Reconcile(ctx context.Context, destID int64) (*ReconcileReport,
 	for id, rf := range byJob {
 		switch rf.state {
 		case "committed":
+			if rf.manKey == "" {
+				// Partial retention deletion cleared the manifest reference
+				// while the ciphertext delete was still pending retry: never
+				// treat this row as a healthy complete commit.
+				report.Missing = append(report.Missing,
+					fmt.Sprintf("job %d: missing remote_manifest_key (partial delete)", id))
+				if rf.objKey != "" && remote[rf.objKey] {
+					expected[rf.objKey] = true
+					report.Uncommitted = append(report.Uncommitted,
+						fmt.Sprintf("job %d: %s", id, rf.objKey))
+				}
+				continue
+			}
 			for _, k := range []string{rf.objKey, rf.manKey} {
 				if k == "" {
 					continue

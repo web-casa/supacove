@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/web-casa/supacove/backend/internal/agekey"
 	"github.com/web-casa/supacove/backend/internal/crypto"
 	"github.com/web-casa/supacove/backend/internal/db"
 	"github.com/web-casa/supacove/backend/internal/dumper"
@@ -331,18 +332,9 @@ func (r *Runner) ResumeRemotePhase(ctx context.Context) {
 		r.log.Error("resume remote phase query", "err", err)
 		return
 	}
-	type job struct {
-		id, dbID     int64
-		artifactPath string
-		sha256       string
-		size         int64
-		manifestPath string
-		destID       sql.NullInt64
-		startedAt    int64 // original dump start: the heartbeat freshness anchor
-	}
-	var jobsList []job
+	var jobsList []interruptedRemoteJob
 	for rows.Next() {
-		var j job
+		var j interruptedRemoteJob
 		var d sql.NullInt64
 		if err := rows.Scan(&j.id, &j.dbID, &j.artifactPath, &j.sha256, &j.size, &j.manifestPath, &d, &j.startedAt); err != nil {
 			rows.Close() //nolint:sqlclosecheck // rows are fully consumed and closed BEFORE the write loop (round-2 P2-02): holding a read cursor across writes is the hazard this rule misses
@@ -362,182 +354,198 @@ func (r *Runner) ResumeRemotePhase(ctx context.Context) {
 		if !j.destID.Valid {
 			continue
 		}
-		if _, err := os.Stat(j.artifactPath); err != nil {
-			r.log.Warn("resume: staged artifact gone, job stays interrupted", "job", j.id, "path", j.artifactPath)
-			continue
+		if stop := r.resumeOneRemote(ctx, j); stop {
+			return
 		}
-		mb, merr := os.ReadFile(j.manifestPath)
-		if merr != nil {
-			r.log.Error("resume: manifest unreadable", "job", j.id, "err", merr)
-			continue
-		}
-		dest, derr := r.GetDestination(ctx, j.destID.Int64)
-		if derr != nil {
-			r.log.Error("resume: destination gone", "job", j.id, "err", derr)
-			continue
-		}
-		// Restore to running so the remote phase can execute with the
-		// production contract, then re-run it. State repairs use the
-		// context-free handle ON PURPOSE: a SIGTERM during this synchronous
-		// startup pass cancels ctx, and the repairs below must still land
-		// (fix review, reliability P2-2/P2-3).
-		if _, err := r.authDB.Exec(
-			`UPDATE jobs SET status = 'running' WHERE id = ? AND cancel_requested = 0`, j.id); err != nil {
-			r.log.Error("resume: restore running", "job", j.id, "err", err)
-			continue
-		}
-		var cancelReq int
-		if err := r.authDB.QueryRowContext(ctx,
-			`SELECT cancel_requested FROM jobs WHERE id = ?`, j.id).Scan(&cancelReq); err == nil && cancelReq == 1 {
-			r.finalizeCanceled(j.id)
-			continue
-		}
-		upload := &uploadedArtifact{
-			artifactPath:  j.artifactPath,
-			artifactSize:  j.size,
-			sha256Hex:     j.sha256,
-			manifestPath:  j.manifestPath,
-			manifestBytes: mb,
-		}
-		// A hung destination must not pin the synchronous startup pass
-		// before the HTTP listener exists (overall review P1-K2 remainder):
-		// each resume carries the same budget as a normal job.
-		resumeCtx := ctx
-		if r.jobTimeout > 0 {
-			var cancelResume context.CancelFunc
-			resumeCtx, cancelResume = context.WithTimeout(ctx, r.jobTimeout)
-			defer cancelResume()
-		}
-		if uerr := r.uploadAndCommitRemote(resumeCtx, j.id, j.dbID, upload, dest); uerr != nil {
-			r.log.Error("resume: remote phase failed", "job", j.id, "err", uerr)
-			// A dead context here is shutdown (parent signal ctx) or the
-			// resume budget — NEVER a verdict on the backup itself. Restore
-			// `interrupted` with the artifact and upload intent intact so
-			// the next startup retries, instead of a false `failed` that
-			// would notify, ping /fail and permanently retire the job
-			// (overall review P1-R1 remainder; fix review reliability P2-2).
-			if resumeCtx.Err() != nil {
-				if _, ierr := r.authDB.Exec(`
-					UPDATE jobs SET status = 'interrupted'
-					WHERE id = ? AND status = 'running' AND cancel_requested = 0`, j.id); ierr != nil {
-					r.log.Error("resume: shutdown restore failed", "job", j.id, "err", ierr)
-				}
-				return
-			}
-			r.fail(j.id, ClassStorageUp, pgclient.SanitizeMessage(uerr.Error()))
-			continue
-		}
-		// Success record — mirrors runJob's terminal write: platform and
-		// the initial verification state ride along so a resumed commit
-		// never produces a succeeded job with an empty verify status
-		// (round-2 P2-02). Its verification is queued by the startup
-		// sweep (ResumePendingVerifications) once the worker is running.
-		verifyStatus, verifyDetail := r.initialVerifyState()
-		detected := platformpkg.Generic
-		if _, registered, _, connEnc, lerr := r.loadDatabase(ctx, j.dbID); lerr == nil {
-			if plainPlain, derr := crypto.Decrypt(r.key, connEnc); derr == nil {
-				if ci, perr := pgclient.ParseURI(string(plainPlain)); perr == nil {
-					detected = platformpkg.Resolve(ci.Host, registered)
-				}
-			}
-		}
-		// A resumed commit is a completed backup: it must carry the same
-		// success side effects as runJob's terminal write (fresh-review
-		// P2-01/P3-01: the resume success path previously skipped all of
-		// them). The recovery annotation is cleared — the job no longer
-		// needs manual recovery. duration_secs stays unknown: the dump and
-		// the upload happened in different runs separated by downtime, so
-		// no single wall-clock measurement is meaningful (the AVG query
-		// excludes zeros).
-		resumedAt := time.Now().UTC()
-		if _, uerr := r.authDB.Exec(`
-			UPDATE jobs SET status = 'succeeded', finished_at = strftime('%s','now'),
-			  manifest_path = ?, platform = ?, verify_status = ?, verify_detail = ?,
-			  error_message = ''
-			WHERE id = ? AND status = 'running' AND cancel_requested = 0`,
-			j.manifestPath, string(detected), verifyStatus, verifyDetail, j.id); uerr != nil {
-			r.log.Error("resume: success update failed", "job", j.id, "err", uerr)
-			continue
-		}
-		r.log.Info("resumed remote commit completed", "job", j.id)
-
-		// Volume metric 1 and the stats row need a live look at the source
-		// database; when it is unreachable the backup is still committed —
-		// record what is known and skip the rest.
-		dbName := ""
-		var sourceBytes int64
-		if name, _, _, connEnc, lerr := r.loadDatabase(ctx, j.dbID); lerr == nil {
-			dbName = name
-			if plainPlain, derr := crypto.Decrypt(r.key, connEnc); derr == nil {
-				if ci, perr := pgclient.ParseURI(string(plainPlain)); perr == nil {
-					if deps, derr2 := pgclient.CollectDependencies(ctx, ci); derr2 == nil {
-						sourceBytes = deps.SourceDBBytes
-					}
-				}
-			}
-		} else {
-			r.log.Warn("resume: database row unavailable; stats skipped", "job", j.id, "err", lerr)
-		}
-		if sourceBytes > 0 {
-			if _, uerr := r.authDB.Exec(`UPDATE jobs SET source_db_bytes = ? WHERE id = ?`, sourceBytes, j.id); uerr != nil {
-				r.log.Error("resume: source bytes update failed", "job", j.id, "err", uerr)
-			}
-		}
-		if dbName != "" && r.statsRecorder != nil {
-			if serr := r.statsRecorder.Record(ctx, stats.Entry{
-				JobID:           j.id,
-				DatabaseName:    dbName,
-				SourceDBBytes:   sourceBytes,
-				DumpSize:        0, // archive size unknown after a resume; excluded from the recorded-samples subtotal
-				ArtifactSize:    j.size,
-				DurationSecs:    0, // unknown: split across runs
-				VerifyStatus:    verifyStatus,
-				RemoteCommitted: true,
-			}); serr != nil {
-				// stats are best-effort (same contract as runJob): a failed
-				// write must not undo a completed remote commit.
-				r.log.Error("resume: stats record failed", "job", j.id, "err", serr)
-			}
-		}
-		// Dead-man switch: the protected snapshot's age is the ORIGINAL dump
-		// start (started_at), mirroring runJob's dumpStart gate — a backup
-		// resumed after a long outage must not claim freshness it lacks.
-		dumpStart := resumedAt
-		if j.startedAt > 0 {
-			dumpStart = time.Unix(j.startedAt, 0).UTC()
-		}
-		dec := r.heartbeatFor(j.dbID, dumpStart, true, j.destID.Valid)
-		r.pingSuccess(j.dbID, dec)
 	}
+}
+
+type interruptedRemoteJob struct {
+	id           int64
+	dbID         int64
+	artifactPath string
+	sha256       string
+	size         int64
+	manifestPath string
+	destID       sql.NullInt64
+	startedAt    int64
+}
+
+func (r *Runner) resumeOneRemote(ctx context.Context, j interruptedRemoteJob) (shutdown bool) {
+	if _, err := os.Stat(j.artifactPath); err != nil {
+		r.log.Warn("resume: staged artifact gone, job stays interrupted", "job", j.id, "path", j.artifactPath)
+		return false
+	}
+	mb, merr := os.ReadFile(j.manifestPath)
+	if merr != nil {
+		r.log.Error("resume: manifest unreadable", "job", j.id, "err", merr)
+		return false
+	}
+	dest, derr := r.GetDestination(ctx, j.destID.Int64)
+	if derr != nil {
+		r.log.Error("resume: destination gone", "job", j.id, "err", derr)
+		return false
+	}
+	// Restore to running so the remote phase can execute with the
+	// production contract, then re-run it. State repairs use the
+	// context-free handle ON PURPOSE: a SIGTERM during this synchronous
+	// startup pass cancels ctx, and the repairs below must still land.
+	if _, err := r.authDB.Exec(
+		`UPDATE jobs SET status = 'running' WHERE id = ? AND cancel_requested = 0`, j.id); err != nil {
+		r.log.Error("resume: restore running", "job", j.id, "err", err)
+		return false
+	}
+	var cancelReq int
+	if err := r.authDB.QueryRowContext(ctx,
+		`SELECT cancel_requested FROM jobs WHERE id = ?`, j.id).Scan(&cancelReq); err == nil && cancelReq == 1 {
+		r.finalizeCanceled(j.id)
+		return false
+	}
+	upload := &uploadedArtifact{
+		artifactPath:  j.artifactPath,
+		artifactSize:  j.size,
+		sha256Hex:     j.sha256,
+		manifestPath:  j.manifestPath,
+		manifestBytes: mb,
+	}
+	// A hung destination must not pin the synchronous startup pass
+	// before the HTTP listener exists: each resume carries the same budget
+	// as a normal job, and its cancel is released when this helper returns.
+	resumeCtx := ctx
+	if r.jobTimeout > 0 {
+		var cancelResume context.CancelFunc
+		resumeCtx, cancelResume = context.WithTimeout(ctx, r.jobTimeout)
+		defer cancelResume()
+	}
+	if uerr := r.uploadAndCommitRemote(resumeCtx, j.id, j.dbID, upload, dest); uerr != nil {
+		cleanErr := pgclient.SanitizeMessage(redactpkg.Secrets(dest.Secrets(), uerr.Error()))
+		r.log.Error("resume: remote phase failed", "job", j.id, "err", cleanErr)
+		// Distinguish parent shutdown (ctx.Err() != nil -> restore interrupted
+		// and stop the startup sweep) from a single job's timeout budget
+		// (resumeCtx.Err() != nil while ctx is still alive -> fail THIS job
+		// and continue resuming remaining jobs instead of wedging every boot).
+		if ctx.Err() != nil {
+			if _, ierr := r.authDB.Exec(`
+				UPDATE jobs SET status = 'interrupted'
+				WHERE id = ? AND status = 'running' AND cancel_requested = 0`, j.id); ierr != nil {
+				r.log.Error("resume: shutdown restore failed", "job", j.id, "err", ierr)
+			}
+			return true
+		}
+		if resumeCtx.Err() != nil {
+			r.fail(j.id, ClassStorageUp, fmt.Sprintf("resumed remote upload exceeded SB_JOB_TIMEOUT=%s: %s", r.jobTimeout, cleanErr))
+			return false
+		}
+		r.fail(j.id, ClassStorageUp, cleanErr)
+		return false
+	}
+	verifyStatus, verifyDetail := r.initialVerifyState()
+	detected := platformpkg.Generic
+	if _, registered, _, connEnc, lerr := r.loadDatabase(ctx, j.dbID); lerr == nil {
+		if plainPlain, derr := crypto.Decrypt(r.key, connEnc); derr == nil {
+			if ci, perr := pgclient.ParseURI(string(plainPlain)); perr == nil {
+				detected = platformpkg.Resolve(ci.Host, registered)
+			}
+		}
+	}
+	resumedAt := time.Now().UTC()
+	if _, uerr := r.authDB.Exec(`
+		UPDATE jobs SET status = 'succeeded', finished_at = strftime('%s','now'),
+		  manifest_path = ?, platform = ?, verify_status = ?, verify_detail = ?,
+		  error_message = ''
+		WHERE id = ? AND status = 'running' AND cancel_requested = 0`,
+		j.manifestPath, string(detected), verifyStatus, verifyDetail, j.id); uerr != nil {
+		r.log.Error("resume: success update failed", "job", j.id, "err", uerr)
+		return false
+	}
+	r.log.Info("resumed remote commit completed", "job", j.id)
+
+	dbName := ""
+	var sourceBytes int64
+	if name, _, _, connEnc, lerr := r.loadDatabase(ctx, j.dbID); lerr == nil {
+		dbName = name
+		if plainPlain, derr := crypto.Decrypt(r.key, connEnc); derr == nil {
+			if ci, perr := pgclient.ParseURI(string(plainPlain)); perr == nil {
+				if deps, derr2 := pgclient.CollectDependencies(ctx, ci); derr2 == nil {
+					sourceBytes = deps.SourceDBBytes
+				}
+			}
+		}
+	} else {
+		r.log.Warn("resume: database row unavailable; stats skipped", "job", j.id, "err", lerr)
+	}
+	if sourceBytes > 0 {
+		if _, uerr := r.authDB.Exec(`UPDATE jobs SET source_db_bytes = ? WHERE id = ?`, sourceBytes, j.id); uerr != nil {
+			r.log.Error("resume: source bytes update failed", "job", j.id, "err", uerr)
+		}
+	}
+	if dbName != "" && r.statsRecorder != nil {
+		if serr := r.statsRecorder.Record(ctx, stats.Entry{
+			JobID:           j.id,
+			DatabaseName:    dbName,
+			DumpSize:        0,
+			ArtifactSize:    j.size,
+			DurationSecs:    0,
+			VerifyStatus:    verifyStatus,
+			RemoteCommitted: true,
+		}); serr != nil {
+			r.log.Error("resume: stats record failed", "job", j.id, "err", serr)
+		}
+	}
+	dumpStart := resumedAt
+	if j.startedAt > 0 {
+		dumpStart = time.Unix(j.startedAt, 0).UTC()
+	}
+	dec := r.heartbeatFor(j.dbID, dumpStart, true, j.destID.Valid)
+	r.pingSuccess(j.dbID, dec)
+
+	// Run local and remote retention for the resumed commit as well.
+	r.pruneLocalArtifacts(ctx, j.dbID, r.localKeep)
+	if backend, berr := r.BuildBackend(ctx, dest); berr == nil {
+		r.runRemoteRetention(ctx, dest, backend, j.dbID)
+	} else {
+		r.log.Error("resume: retention build backend failed", "job", j.id, "err", berr)
+	}
+	return false
 }
 
 // Start launches the single-concurrency worker and — when a verifier is
 // configured — the single verification worker plus startup convergence for
 // verifications that were pending at shutdown (phase-5 review P1-06).
+func (r *Runner) lifeCtxSnapshot() context.Context {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.lifeCtx
+}
+
 func (r *Runner) Start(parent context.Context) {
 	r.startOnce.Do(func() {
-		r.lifeCtx, r.lifeCancel = context.WithCancel(parent)
+		lc, cancel := context.WithCancel(parent)
+		r.mu.Lock()
+		r.lifeCtx = lc
+		r.lifeCancel = cancel
+		r.mu.Unlock()
 		r.wg.Go(func() {
 			for {
 				select {
-				case <-r.lifeCtx.Done():
+				case <-lc.Done():
 					return
 				case <-r.wake:
 				case <-time.After(2 * time.Second): // safety poll; wake is the fast path
 				}
-				for r.claimAndRun(r.lifeCtx) {
+				for r.claimAndRun(lc) {
 					// drain queued jobs one by one (global concurrency = 1)
 				}
 			}
 		})
 		if r.verifier != nil {
-			r.startVerifyWorker(r.lifeCtx)
+			r.startVerifyWorker(lc)
 		}
 		// The startup sweep runs even without a verifier: it settles stale
 		// pending/running states to an explicit skip in that case. It joins
 		// the WaitGroup, so Stop waits for its writes (round-2 P1-06/P2-02).
 		r.wg.Go(func() {
-			r.ResumePendingVerifications(r.lifeCtx)
+			r.ResumePendingVerifications(lc)
 		})
 		// Periodic staging reclamation (overall review P1-K1): the startup
 		// call happens in main right after ResumeRemotePhase; this ticker
@@ -547,10 +555,10 @@ func (r *Runner) Start(parent context.Context) {
 			defer tick.Stop()
 			for {
 				select {
-				case <-r.lifeCtx.Done():
+				case <-lc.Done():
 					return
 				case <-tick.C:
-					r.PruneExpiredArtifacts(r.lifeCtx)
+					r.PruneExpiredArtifacts(lc)
 				}
 			}
 		})
@@ -595,8 +603,11 @@ func (r *Runner) Stop() {
 	// requirements (round-3 review R3-P2-01): concurrent Stops must all join
 	// before returning.
 	r.stopOnce.Do(func() {
-		if r.lifeCancel != nil {
-			r.lifeCancel()
+		r.mu.Lock()
+		cancel := r.lifeCancel
+		r.mu.Unlock()
+		if cancel != nil {
+			cancel()
 		}
 		r.wg.Wait()
 		close(r.stopDone)
@@ -640,10 +651,11 @@ func (r *Runner) Cancel(jobID int64) error {
 		return nil
 	}
 	// Registration handshake window: cancel landed before the worker
-	// registered its context. Poll briefly, managed by the runner lifetime.
-	r.mu.Lock()
-	lc := r.lifeCtx
-	r.mu.Unlock()
+	// registered its context. Poll briefly while the runner is alive.
+	lc := r.lifeCtxSnapshot()
+	if lc == nil {
+		return nil
+	}
 	go func() {
 		tick := time.NewTicker(50 * time.Millisecond)
 		defer tick.Stop()
@@ -784,8 +796,16 @@ func (r *Runner) runJob(ctx context.Context, jobID, dbID int64) {
 
 	// Known secrets, populated once the credentials are decrypted; every
 	// failure path redacts them from stored/logged text (round-3 review
-	// P1-02 remainder — labeled-but-kept values still leak).
+	// P1-02 remainder — labeled-but-kept values still leak). Include the
+	// optional verification identity up front so async verification errors
+	// never leak private key material either.
 	var knownSecrets []string
+	if r.verifyIdentity != "" {
+		knownSecrets = append(knownSecrets, r.verifyIdentity)
+		if keyLine := agekey.IdentityKeyLine(r.verifyIdentity); keyLine != "" && keyLine != r.verifyIdentity {
+			knownSecrets = append(knownSecrets, keyLine)
+		}
+	}
 	redact := func(msg string) string {
 		return pgclient.SanitizeMessage(redactpkg.Secrets(knownSecrets, msg))
 	}
@@ -1061,6 +1081,7 @@ func (r *Runner) runJob(ctx context.Context, jobID, dbID int64) {
 		ArtifactFileName: filepath.Base(result.ArtifactPath),
 		SHA256:           result.SHA256,
 		KeyID:            result.EncryptedTo,
+		Recipient:        recipient,
 	}, deps.TableCount)
 	if kwerr := durableWriteFile(kitPath, []byte(kitScript)); kwerr != nil {
 		r.log.Error("recovery kit generation failed", "job", jobID, "err", kwerr)
@@ -1083,10 +1104,11 @@ func (r *Runner) runJob(ctx context.Context, jobID, dbID int64) {
 	if r.statsRecorder != nil {
 		if err := r.statsRecorder.Record(ctx, stats.Entry{
 			JobID: jobID, DatabaseName: name,
-			SourceDBBytes: deps.SourceDBBytes,
-			DumpSize:      result.PlaintextArc, ArtifactSize: result.SizeBytes,
-			DurationSecs: dumpDuration,
-			VerifyStatus: verifyStatus,
+			DumpSize:        result.PlaintextArc,
+			ArtifactSize:    result.SizeBytes,
+			DurationSecs:    dumpDuration,
+			VerifyStatus:    verifyStatus,
+			RemoteCommitted: destSnapshot != nil,
 		}); err != nil {
 			r.log.Error("stats recording failed", "job", jobID, "err", err)
 		}
@@ -1094,10 +1116,13 @@ func (r *Runner) runJob(ctx context.Context, jobID, dbID int64) {
 
 	// 7) Retention (protocol D, beta simple form) — runs only after a
 	// successful commit; failures are logged and never affect the job.
+	// Reuse destSnapshot captured before the dump (never re-read the DB's
+	// current destination, which a concurrent AssignDestination may have
+	// changed once status flipped to succeeded).
 	r.pruneLocalArtifacts(ctx, dbID, r.localKeep)
-	if dest, derr := r.DestinationForDatabase(ctx, dbID); derr == nil && dest != nil {
-		if backend, berr := r.BuildBackend(ctx, dest); berr == nil {
-			r.runRemoteRetention(ctx, dest, backend, dbID)
+	if destSnapshot != nil {
+		if backend, berr := r.BuildBackend(ctx, destSnapshot); berr == nil {
+			r.runRemoteRetention(ctx, destSnapshot, backend, dbID)
 		} else {
 			r.log.Error("retention: build backend failed", "err", berr)
 		}
@@ -1174,7 +1199,7 @@ func (r *Runner) settleCtxGone(ctx context.Context, jobID int64) bool {
 		r.finalizeCanceled(jobID)
 		return true
 	}
-	if r.lifeCtx != nil && r.lifeCtx.Err() != nil {
+	if lc := r.lifeCtxSnapshot(); lc != nil && lc.Err() != nil {
 		r.interruptForShutdown(jobID)
 		return true
 	}
@@ -1250,7 +1275,7 @@ func (r *Runner) commitFailure(jobID int64, class, msg string, withNotify bool) 
 	res, err := tx.Exec(`
 		UPDATE jobs SET status = 'failed', finished_at = strftime('%s','now'),
 		  error_class = ?, error_message = ?
-		WHERE id = ? AND status IN ('pending','running')`, class, msg, jobID)
+		WHERE id = ? AND status IN ('pending','running') AND cancel_requested = 0`, class, msg, jobID)
 	if err != nil {
 		return fmt.Errorf("update: %w", err)
 	}
@@ -1284,12 +1309,9 @@ func classify(err error) string {
 	return ClassUnknown
 }
 
-// truncate bounds a string for notification payloads.
+// truncate bounds a string for notification payloads safely on rune boundaries.
 func truncate(s string, max int) string {
-	if len(s) <= max {
-		return s
-	}
-	return s[:max] + "…"
+	return redactpkg.TruncateRunes(s, max)
 }
 
 func toManifestExts(in []pgclient.Extension) []manifest.PgExtension {

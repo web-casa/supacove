@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
+	"net/http"
 	"strings"
 	"time"
 
@@ -14,6 +16,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/feature/s3/manager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
+
+	"github.com/web-casa/supacove/backend/internal/netguard"
 )
 
 // Multipart thresholds. Objects at or below multipartThreshold use a single
@@ -35,6 +40,37 @@ type Store struct {
 
 // compile-time assertion that the manager Uploader handles our reader types.
 
+// newGuardedHTTPClient returns an HTTP client bound to netguard.DialControl
+// for S3/R2/B2 calls. Redirect policy mirrors AWS SDK v2 defaults (follow
+// 307/308 temporary/permanent redirects only; suppress 301/302), while every
+// dial hop is independently checked by DialControl.
+func newGuardedHTTPClient() *http.Client {
+	return &http.Client{
+		Transport: &http.Transport{
+			DialContext: (&net.Dialer{
+				Timeout:   15 * time.Second,
+				KeepAlive: 30 * time.Second,
+				Control:   netguard.DialControl,
+			}).DialContext,
+			TLSHandshakeTimeout:   15 * time.Second,
+			ResponseHeaderTimeout: 60 * time.Second,
+			IdleConnTimeout:       90 * time.Second,
+			MaxIdleConns:          32,
+			MaxIdleConnsPerHost:   16,
+		},
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			if req.Response != nil && (req.Response.StatusCode == http.StatusTemporaryRedirect ||
+				req.Response.StatusCode == http.StatusPermanentRedirect) {
+				return nil
+			}
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
 // New validates the config and builds the client.
 func New(ctx context.Context, cfg Config, logger *slog.Logger) (*Store, error) {
 	if err := cfg.Validate(); err != nil {
@@ -50,8 +86,10 @@ func New(ctx context.Context, cfg Config, logger *slog.Logger) (*Store, error) {
 		// whole upload, so the SDK should not retry too aggressively.
 		RetryMaxAttempts: 3,
 	}
+	httpClient := newGuardedHTTPClient()
 	opts := []func(*s3.Options){
 		func(o *s3.Options) {
+			o.HTTPClient = httpClient
 			// Path-style addressing for custom endpoints (R2/B2/MinIO);
 			// harmless for AWS.
 			if cfg.Endpoint != "" {
@@ -70,6 +108,25 @@ func (s *Store) Config() Config { return s.cfg }
 
 // Prefix implements Backend.
 func (s *Store) Prefix() string { return s.cfg.Prefix }
+
+// partSizeFor chooses a multipart chunk size that stays within S3's 10,000-part
+// limit while aligning to 5 MiB (the S3 minimum part size).
+func partSizeFor(size int64) int64 {
+	const (
+		step     = 5 << 20
+		maxParts = 9999
+	)
+	ps := int64(partSize)
+	if size <= 0 || size <= ps*maxParts {
+		return ps
+	}
+	needed := (size + maxParts - 1) / maxParts
+	aligned := ((needed + step - 1) / step) * step
+	if aligned > ps {
+		return aligned
+	}
+	return ps
+}
 
 // Put implements Backend: single PUT below the multipart threshold,
 // manager.Uploader multipart above. The Uploader owns the entire multipart
@@ -101,7 +158,7 @@ func (s *Store) Put(ctx context.Context, key string, r io.Reader, size int64) er
 	// follow-up — the uploader path is stable and fully exercised by the
 	// MinIO integration test.
 	uploader := manager.NewUploader(s.client, func(u *manager.Uploader) {
-		u.PartSize = partSize
+		u.PartSize = partSizeFor(size)
 		u.Concurrency = uploadConcurrency
 	})
 	out, err := uploader.Upload(ctx, &s3.PutObjectInput{ //nolint:staticcheck // SA1019: manager path, migration tracked as follow-up
@@ -215,6 +272,13 @@ func (s *Store) Get(ctx context.Context, key string) (io.ReadCloser, int64, erro
 		if errors.As(err, &nf) {
 			return nil, 0, fmt.Errorf("%w: %s", errNotFound, key)
 		}
+		var apiErr smithy.APIError
+		if errors.As(err, &apiErr) {
+			switch apiErr.ErrorCode() {
+			case "NoSuchKey", "NotFound", "404":
+				return nil, 0, fmt.Errorf("%w: %s", errNotFound, key)
+			}
+		}
 		return nil, 0, fmt.Errorf("get object: %w", err)
 	}
 	size := int64(-1)
@@ -305,10 +369,14 @@ func (s *Store) DiagnosticTest(ctx context.Context) (result error) {
 	if err != nil {
 		return fmt.Errorf("diagnostic read: %w", err)
 	}
-	got, err := io.ReadAll(rc)
+	got, err := io.ReadAll(io.LimitReader(rc, int64(len(body))+1))
 	rc.Close()
 	if err != nil {
 		return fmt.Errorf("diagnostic read body: %w", err)
+	}
+	if len(got) > len(body) {
+		result = fmt.Errorf("diagnostic read: response exceeded expected canary size (%d bytes)", len(body))
+		return result
 	}
 	if size >= 0 && int64(len(got)) != size {
 		result = fmt.Errorf("diagnostic read: size mismatch (%d vs %d)", len(got), size)

@@ -19,6 +19,8 @@ import (
 
 	"github.com/web-casa/supacove/backend/internal/jobs"
 	"github.com/web-casa/supacove/backend/internal/outbox"
+	"github.com/web-casa/supacove/backend/internal/pgclient"
+	"github.com/web-casa/supacove/backend/internal/redact"
 )
 
 // Scheduler polls the databases table for due backups and enqueues jobs.
@@ -29,14 +31,9 @@ type Scheduler struct {
 	interval time.Duration
 	mu       sync.Mutex
 	stopCh   chan struct{}
+	done     chan struct{}
+	started  bool
 	stopped  bool
-}
-
-// WebhookConfig holds a webhook URL and its subscribed event types.
-type WebhookConfig struct {
-	Name   string
-	URL    string
-	Events string // comma-separated: "failure,expired"
 }
 
 // ScheduleInfo is the scheduling state read from the databases table.
@@ -50,25 +47,6 @@ type ScheduleInfo struct {
 	LastScheduled int64
 }
 
-// LoadWebhooks reads webhook configurations from the webhooks table.
-func LoadWebhooks(ctx context.Context, dbh *sql.DB) ([]WebhookConfig, error) {
-	rows, err := dbh.QueryContext(ctx,
-		`SELECT name, url, events FROM webhooks WHERE deleted_at IS NULL ORDER BY id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []WebhookConfig
-	for rows.Next() {
-		var w WebhookConfig
-		if err := rows.Scan(&w.Name, &w.URL, &w.Events); err != nil {
-			return nil, err
-		}
-		out = append(out, w)
-	}
-	return out, rows.Err()
-}
-
 // New creates a Scheduler.
 func New(store *sql.DB, runner *jobs.Runner, log *slog.Logger, interval time.Duration) *Scheduler {
 	return &Scheduler{
@@ -77,6 +55,7 @@ func New(store *sql.DB, runner *jobs.Runner, log *slog.Logger, interval time.Dur
 		log:      log,
 		interval: interval,
 		stopCh:   make(chan struct{}),
+		done:     make(chan struct{}),
 	}
 }
 
@@ -97,7 +76,15 @@ func ValidateCronExpr(expr string) error {
 
 // Start launches the scheduling loop. Non-blocking; call Stop to terminate.
 func (s *Scheduler) Start(ctx context.Context) {
+	s.mu.Lock()
+	if s.started || s.stopped {
+		s.mu.Unlock()
+		return
+	}
+	s.started = true
+	s.mu.Unlock()
 	go func() {
+		defer close(s.done)
 		defer func() {
 			if rec := recover(); rec != nil {
 				s.log.Error("scheduler panic recovered", "panic", rec)
@@ -125,13 +112,17 @@ func (s *Scheduler) Start(ctx context.Context) {
 	}()
 }
 
-// Stop terminates the scheduling loop.
+// Stop terminates the scheduling loop and waits for any in-flight tick to exit.
 func (s *Scheduler) Stop() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	wasStarted := s.started
 	if !s.stopped {
 		s.stopped = true
 		close(s.stopCh)
+	}
+	s.mu.Unlock()
+	if wasStarted {
+		<-s.done
 	}
 }
 
@@ -148,9 +139,13 @@ func (s *Scheduler) tick(ctx context.Context) {
 
 		// Freshness check: per-database, using the latest succeeded job's
 		// snapshot start (round-4 review P2-01: started_at ≈ snapshot time).
+		// Skip on DB error or when a newly registered database has never had
+		// a successful backup yet (prevents bogus 1e9 age_hours alerts).
 		if sch.MaxAgeHours > 0 {
-			age := s.lastSuccessAge(ctx, sch.DatabaseID)
-			if age > float64(sch.MaxAgeHours) {
+			age, hasSuccess, err := s.lastSuccessAge(ctx, sch.DatabaseID)
+			if err != nil {
+				s.log.Error("freshness check query failed", "database", sch.Name, "err", err)
+			} else if hasSuccess && age > float64(sch.MaxAgeHours) {
 				s.log.Warn("backup expired",
 					"database", sch.Name, "database_id", sch.DatabaseID,
 					"age_hours", fmtFloat(age), "max_age_hours", sch.MaxAgeHours)
@@ -180,6 +175,18 @@ func (s *Scheduler) tick(ctx context.Context) {
 		if sch.CronExpr == "" {
 			continue
 		}
+		if sch.LastScheduled == 0 {
+			// Newly configured schedule: persist the baseline cursor via CAS
+			// and wait for the next scheduled cron fire time instead of
+			// triggering an immediate full dump during peak hours.
+			if _, err := s.store.ExecContext(ctx, `
+				UPDATE databases SET last_scheduled_at = ?
+				WHERE id = ? AND last_scheduled_at = 0 AND deleted_at IS NULL`,
+				now.Unix(), sch.DatabaseID); err != nil {
+				s.log.Error("schedule cursor init failed", "database", sch.Name, "err", err)
+			}
+			continue
+		}
 		if !isDue(sch, now) {
 			continue
 		}
@@ -202,16 +209,20 @@ func (s *Scheduler) tick(ctx context.Context) {
 }
 
 // DueNow reports whether a cron expression's next fire time (from the last
-// schedule cursor) has passed. Exported for the overview endpoint; unknown
-// expressions and timezones evaluate to false.
-func DueNow(cronExpr string, lastScheduled int64, now time.Time) bool {
-	return isDue(ScheduleInfo{CronExpr: cronExpr, LastScheduled: lastScheduled}, now)
+// schedule cursor, evaluated in cronTZ) has passed. Exported for the overview
+// endpoint; unknown expressions or uninitialized cursors evaluate to false.
+func DueNow(cronExpr, cronTZ string, lastScheduled int64, now time.Time) bool {
+	return isDue(ScheduleInfo{CronExpr: cronExpr, CronTZ: cronTZ, LastScheduled: lastScheduled}, now)
 }
 
 // isDue evaluates whether the cron schedule is due at the given time.
 // Unreachable dates (e.g. Feb 31) are handled by cron.Next returning a zero
-// time, which we check explicitly. Malformed expressions return false.
+// time, which we check explicitly. Malformed expressions and uninitialized
+// cursors (LastScheduled == 0) return false.
 func isDue(sch ScheduleInfo, now time.Time) bool {
+	if sch.LastScheduled <= 0 {
+		return false
+	}
 	sched, err := cron.ParseStandard(sch.CronExpr)
 	if err != nil {
 		return false
@@ -221,10 +232,6 @@ func isDue(sch ScheduleInfo, now time.Time) bool {
 		loc = time.UTC
 	}
 	lastSched := time.Unix(sch.LastScheduled, 0).In(loc)
-	if sch.LastScheduled == 0 {
-		// First evaluation: schedule immediately.
-		return true
-	}
 	next := sched.Next(lastSched)
 	if next.IsZero() {
 		return false // unreachable date (e.g. Feb 31 only)
@@ -260,18 +267,25 @@ func (s *Scheduler) enqueue(ctx context.Context, sch ScheduleInfo, now time.Time
 }
 
 // lastSuccessAge returns the age in hours since the last succeeded backup's
-// snapshot start (NOT task completion).
-func (s *Scheduler) lastSuccessAge(ctx context.Context, dbID int64) float64 {
+// snapshot start (NOT task completion), along with whether any succeeded
+// backup exists at all.
+func (s *Scheduler) lastSuccessAge(ctx context.Context, dbID int64) (float64, bool, error) {
 	var startedAt sql.NullInt64
 	err := s.store.QueryRowContext(ctx, `
 		SELECT COALESCE(started_at, 0) FROM jobs
 		WHERE database_id = ? AND status = 'succeeded'
 		ORDER BY id DESC LIMIT 1`, dbID).Scan(&startedAt)
-	if err != nil || !startedAt.Valid || startedAt.Int64 == 0 {
-		return 1e9 // effectively infinite
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	if !startedAt.Valid || startedAt.Int64 == 0 {
+		return 0, false, nil
 	}
 	elapsed := time.Since(time.Unix(startedAt.Int64, 0))
-	return elapsed.Hours()
+	return elapsed.Hours(), true, nil
 }
 
 type scheduleRow struct {
@@ -433,24 +447,16 @@ func (s *Scheduler) reconcileNotifications(ctx context.Context) {
 	}
 }
 
-// redactNotify scrubs credential patterns from webhook payloads.
+// redactNotify scrubs credential patterns from webhook payloads using the
+// shared pgclient.SanitizeMessage scrubber (no known-secret list is in scope
+// here; stored errors were already passed through redact.Secrets at failure
+// time) and truncates safely on UTF-8 rune boundaries.
 func redactNotify(s string) string {
-	s = strings.ReplaceAll(s, "postgres://", "postgres-uri://[REDACTED]")
-	s = strings.ReplaceAll(s, "postgresql://", "postgres-uri://[REDACTED]")
-	if idx := strings.Index(strings.ToLower(s), "password="); idx >= 0 {
-		s = s[:idx+len("password=")] + "[REDACTED]"
-	}
-	if len(s) > 200 {
-		s = s[:200] + "…"
-	}
-	return s
+	return redact.TruncateRunes(pgclient.SanitizeMessage(s), 200)
 }
 
 func truncate(s string, max int) string {
-	if len(s) <= max {
-		return s
-	}
-	return s[:max] + "…"
+	return redact.TruncateRunes(s, max)
 }
 
 func fmtFloat(f float64) string {

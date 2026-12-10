@@ -44,9 +44,13 @@ func (r *Runner) uploadAndCommitRemote(ctx context.Context, jobID, dbID int64, r
 		return fmt.Errorf("build storage backend: %w", err)
 	}
 
+	uid, err := r.jobUUID(ctx, jobID)
+	if err != nil {
+		return fmt.Errorf("resolve backup uuid: %w", err)
+	}
 	destCfg := dest.StorageConfig()
-	objKey := destCfg.BackupKey(r.jobUUID(ctx, jobID))
-	manKey := destCfg.ManifestKey(r.jobUUID(ctx, jobID))
+	objKey := destCfg.BackupKey(uid)
+	manKey := destCfg.ManifestKey(uid)
 
 	// INTENT before any side effect (protocol C): a crash after this point
 	// leaves a traceable 'uploading' state; a crash before it leaves a
@@ -72,7 +76,7 @@ func (r *Runner) uploadAndCommitRemote(ctx context.Context, jobID, dbID int64, r
 		if oerr != nil {
 			return fmt.Errorf("open staged artifact for upload: %w", oerr)
 		}
-		upErr := backend.Put(ctx, objKey, f, -1)
+		upErr := backend.Put(ctx, objKey, f, result.artifactSize)
 		f.Close()
 		if upErr == nil {
 			lastErr = nil
@@ -186,12 +190,20 @@ func (r *Runner) BuildBackendByID(ctx context.Context, destID int64) (storage.Ba
 }
 
 // jobUUID resolves the backup UUID for a job (immutable identity for remote
-// keys; P0-01 fix).
-func (r *Runner) jobUUID(ctx context.Context, jobID int64) string {
+// keys; P0-01 fix). Returns an error on DB lookup failure, and falls back to
+// a deterministic per-job identifier if legacy/test rows have an empty UUID so
+// two jobs can never collide on a blank remote key.
+func (r *Runner) jobUUID(ctx context.Context, jobID int64) (string, error) {
 	var u string
-	_ = r.authDB.QueryRowContext(ctx,
-		`SELECT backup_uuid FROM jobs WHERE id = ?`, jobID).Scan(&u)
-	return u
+	if err := r.authDB.QueryRowContext(ctx,
+		`SELECT COALESCE(backup_uuid,'') FROM jobs WHERE id = ?`, jobID).Scan(&u); err != nil {
+		return "", err
+	}
+	u = strings.TrimSpace(u)
+	if u == "" {
+		return fmt.Sprintf("job-%d", jobID), nil
+	}
+	return u, nil
 }
 
 // uploadedArtifact carries the local-commit facts the upload phase needs.
@@ -220,7 +232,7 @@ func (r *Runner) runRemoteRetention(ctx context.Context, dest *Destination, back
 		SELECT id, remote_object_key, remote_manifest_key,
 		       COALESCE(uploaded_at, finished_at, created_at), COALESCE(verify_status,'')
 		FROM jobs
-		WHERE database_id = ? AND destination_id = ? AND remote_state = 'committed'
+		WHERE database_id = ? AND destination_id = ? AND status = 'succeeded' AND remote_state = 'committed'
 		ORDER BY id DESC`, dbID, dest.ID)
 	if err != nil {
 		r.log.Error("retention query failed", "database", dbID, "err", err)
@@ -234,6 +246,7 @@ func (r *Runner) runRemoteRetention(ctx context.Context, dest *Destination, back
 		verifyState string
 	}
 	var committed []candidate
+	var partialDeletes []candidate
 	for rows.Next() {
 		var c candidate
 		if err := rows.Scan(&c.id, &c.objKey, &c.manKey, &c.at, &c.verifyState); err != nil {
@@ -241,12 +254,24 @@ func (r *Runner) runRemoteRetention(ctx context.Context, dest *Destination, back
 			r.log.Error("retention scan failed", "database", dbID, "err", err)
 			return
 		}
+		// A row whose remote_manifest_key was cleared by an earlier partial
+		// retention delete is no longer a complete committed backup: never
+		// count it toward keep_remote or pick it as an anchor/lastVerified,
+		// and retry deleting its remaining ciphertext immediately.
+		if c.manKey == "" || c.objKey == "" {
+			partialDeletes = append(partialDeletes, c)
+			continue
+		}
 		committed = append(committed, c)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		r.log.Error("retention iteration", "database", dbID, "err", err)
 		return
+	}
+
+	for _, p := range partialDeletes {
+		r.deleteRemoteBackup(ctx, backend, dest.ID, p.id, p.objKey, p.manKey)
 	}
 
 	// The ANCHOR (newest committed backup for this database+destination) is
@@ -296,16 +321,26 @@ func (r *Runner) deleteRemoteBackup(ctx context.Context, backend storage.Backend
 		r.log.Info("retention skipped: verification holds this job's artifact lease", "job", jobID)
 		return
 	}
-	for _, key := range []string{objKey, manKey} {
-		if key == "" {
-			continue
+	// Delete the remote commit mark (manifest) FIRST so a partial failure
+	// never leaves a committed manifest pointing at a deleted ciphertext.
+	// If the manifest is gone and deleting the ciphertext fails, clear
+	// remote_manifest_key honestly while keeping remote_object_key for retry.
+	if manKey != "" {
+		if err := r.deleteWithRetry(ctx, backend, manKey); err != nil {
+			r.log.Error("retention delete manifest failed; job stays committed for retry",
+				"job", jobID, "key", manKey, "err", err)
+			return
 		}
-		if err := r.deleteWithRetry(ctx, backend, key); err != nil {
-			// Keep the job in 'committed': a failed delete must not look
-			// like a successful cleanup (protocol D: partial delete states
-			// are recorded, never silent).
-			r.log.Error("retention delete failed; job stays committed for retry",
-				"job", jobID, "key", key, "err", err)
+	}
+	if objKey != "" {
+		if err := r.deleteWithRetry(ctx, backend, objKey); err != nil {
+			if manKey != "" {
+				if _, uerr := r.authDB.Exec(`UPDATE jobs SET remote_manifest_key = '' WHERE id = ?`, jobID); uerr != nil {
+					r.log.Error("retention clear removed manifest key failed", "job", jobID, "err", uerr)
+				}
+			}
+			r.log.Error("retention delete ciphertext failed; job stays committed for retry",
+				"job", jobID, "key", objKey, "err", err)
 			return
 		}
 	}
@@ -496,13 +531,18 @@ func (r *Runner) pruneLocalArtifacts(ctx context.Context, dbID int64, keep int) 
 		if j.verifyState == "pending" || j.verifyState == "running" || r.verifyBusy(j.id) {
 			continue // a queued or in-flight verification needs this artifact
 		}
+		allGone := true
 		for _, p := range []string{j.artifact, j.manifest} {
 			if p == "" || !strings.HasPrefix(p, r.stagingDir+string(os.PathSeparator)) {
 				continue
 			}
 			if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
 				r.log.Error("local prune failed", "job", j.id, "path", p, "err", err)
+				allGone = false
 			}
+		}
+		if !allGone {
+			continue
 		}
 		if _, err := r.authDB.Exec(`
 			UPDATE jobs SET artifact_path = '', manifest_path = ''

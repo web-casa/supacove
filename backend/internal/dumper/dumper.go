@@ -19,6 +19,8 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,6 +32,7 @@ import (
 	"time"
 
 	"github.com/web-casa/supacove/backend/internal/agekey"
+	"github.com/web-casa/supacove/backend/internal/netguard"
 	"github.com/web-casa/supacove/backend/internal/pgclient"
 	"github.com/web-casa/supacove/backend/internal/redact"
 )
@@ -49,6 +52,9 @@ type Config struct {
 	BinDirOverride string // test hook
 	QuotaBytes     int64  // staging hard budget for one job's ciphertext
 	FreeFloor      int64  // minimum free filesystem bytes before starting
+	// ResolveHost overrides DNS resolution before invoking pg_dump (tests).
+	// When nil in production (BinDirOverride == ""), net.DefaultResolver is used.
+	ResolveHost func(ctx context.Context, host string) ([]net.IP, error)
 }
 
 // Target describes one dump run.
@@ -120,10 +126,10 @@ func (c *Config) FindClient(serverMajor int) (path string, major int, version st
 }
 
 func (c *Config) candidateBinaries() ([]string, error) {
-	var out []string
 	if c.BinDirOverride != "" {
-		out = append(out, filepath.Join(c.BinDirOverride, "pg_dump"))
+		return []string{filepath.Join(c.BinDirOverride, "pg_dump")}, nil
 	}
+	var out []string
 	if globs, err := filepath.Glob("/usr/lib/postgresql/*/bin/pg_dump"); err == nil {
 		out = append(out, globs...)
 	}
@@ -146,7 +152,9 @@ func (c *Config) candidateBinaries() ([]string, error) {
 }
 
 func probeVersion(bin string) (major int, version string, err error) {
-	out, err := exec.Command(bin, "--version").Output()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, bin, "--version").Output()
 	if err != nil {
 		return 0, "", err
 	}
@@ -188,7 +196,7 @@ func excerptOf(retained []byte, retentionTruncated bool, password string) string
 	s = removePasswordForms(s, password)
 	s = sanitize(s)
 	if len(s) > stderrKeep {
-		s = s[:stderrKeep] + "...[truncated]"
+		s = redact.TruncateRunes(s, stderrKeep) + "[truncated]"
 	}
 	return s
 }
@@ -205,19 +213,23 @@ func removePasswordForms(s, pw string) string {
 		return s
 	}
 	s = redact.Secrets([]string{pw}, s)
-	var all, special strings.Builder
+	var allUpper, allLower, specialUpper, specialLower strings.Builder
 	for i := 0; i < len(pw); i++ {
 		c := pw[i]
-		fmt.Fprintf(&all, "%%%02X", c)
+		fmt.Fprintf(&allUpper, "%%%02X", c)
+		fmt.Fprintf(&allLower, "%%%02x", c)
 		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
 			c == '-' || c == '_' || c == '.' || c == '~' {
-			special.WriteByte(c)
+			specialUpper.WriteByte(c)
+			specialLower.WriteByte(c)
 		} else {
-			fmt.Fprintf(&special, "%%%02X", c)
+			fmt.Fprintf(&specialUpper, "%%%02X", c)
+			fmt.Fprintf(&specialLower, "%%%02x", c)
 		}
 	}
-	s = strings.ReplaceAll(s, all.String(), "[REDACTED]")
-	s = strings.ReplaceAll(s, special.String(), "[REDACTED]")
+	for _, form := range []string{allUpper.String(), allLower.String(), specialUpper.String(), specialLower.String()} {
+		s = strings.ReplaceAll(s, form, "[REDACTED]")
+	}
 	return s
 }
 
@@ -377,7 +389,11 @@ func (c *Config) Run(ctx context.Context, jobID int64, t Target) (res *Result, e
 	childEnv := filterEnv(os.Environ(), "PG")
 	childEnv = append(childEnv, "PGPASSFILE="+passFile)
 
-	args := []string{"--format=custom", "-d", t.Conn.DSN()}
+	dsn, err := c.guardedDSN(runCtx, t.Conn)
+	if err != nil {
+		return nil, &Classified{Class: pgclient.ClassNetwork, Err: err}
+	}
+	args := []string{"--format=custom", "-d", dsn}
 	cmd := exec.CommandContext(runCtx, bin, args...)
 	cmd.Env = childEnv
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -479,12 +495,15 @@ func (c *Config) Run(ctx context.Context, jobID int64, t Target) (res *Result, e
 	waitDone := make(chan error, 1)
 	go func() { waitDone <- cmd.Wait() }()
 	var waitErr error
+	reaped := false
 	select {
 	case waitErr = <-waitDone:
+		reaped = true
 	case <-time.After(waitAfterKill):
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		select {
 		case waitErr = <-waitDone:
+			reaped = true
 		case <-time.After(5 * time.Second):
 			waitErr = errors.New("pg_dump process group did not terminate after SIGKILL")
 		}
@@ -506,10 +525,11 @@ func (c *Config) Run(ctx context.Context, jobID int64, t Target) (res *Result, e
 			Err: fmt.Errorf("read pg_dump stderr: %w", stderrErr)}
 	}
 	if encErr != nil {
-		// Consumer failure: ensure the producer is gone, then fail without a
-		// committed artifact.
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		_, _ = cmd.Process.Wait()
+		// Consumer failure: kill the process group only if not already reaped
+		// (killing a reaped PID risks hitting a recycled PGID).
+		if !reaped {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
 		if errors.Is(encErr, errQuotaExceeded) {
 			return nil, &Classified{Class: pgclient.ClassDisk,
 				Err: fmt.Errorf("%w: ciphertext exceeded %d bytes mid-stream", ErrStagingFull, c.QuotaBytes)}
@@ -518,7 +538,9 @@ func (c *Config) Run(ctx context.Context, jobID int64, t Target) (res *Result, e
 			Err: fmt.Errorf("%w: %w", ErrEncrypt, encErr)}
 	}
 	if waitErr != nil {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if !reaped {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
 		return nil, &Classified{Class: classifyDumpFailure(excerpt),
 			Err: fmt.Errorf("%w: %w", ErrDumpFailed, waitErr)}
 	}
@@ -653,4 +675,72 @@ func syncDir(dir string) error {
 		return err
 	}
 	return d.Close()
+}
+
+// guardedDSN validates the target host against netguard and pins resolved
+// allowed IP addresses via libpq's hostaddr parameter (keeping host intact
+// for TLS SNI / verify-full certificate validation and .pgpass matching).
+// Forbidden IPs are filtered out while preserving multi-address failover; if
+// no allowed IP remains, the connection fails closed.
+func (c *Config) guardedDSN(ctx context.Context, conn *pgclient.ConnInfo) (string, error) {
+	if err := netguard.CheckHost(conn.Host); err != nil {
+		return "", err
+	}
+	// Unix domain socket path (unreachable from ParseURI in production, kept for tests).
+	if strings.HasPrefix(conn.Host, "/") {
+		return conn.DSN(), nil
+	}
+	// Literal IP already checked by netguard.CheckHost.
+	if addr, err := netip.ParseAddr(conn.Host); err == nil {
+		if err := netguard.CheckAddr(addr); err != nil {
+			return "", err
+		}
+		return conn.DSN(), nil
+	}
+	// Fake pg_dump unit tests without a custom resolver skip live DNS lookup.
+	if c.BinDirOverride != "" && c.ResolveHost == nil {
+		return conn.DSN(), nil
+	}
+	var ips []net.IP
+	if c.ResolveHost != nil {
+		var err error
+		ips, err = c.ResolveHost(ctx, conn.Host)
+		if err != nil {
+			return "", fmt.Errorf("resolve host %q: %w", conn.Host, err)
+		}
+	} else {
+		resolveCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		addrs, err := net.DefaultResolver.LookupIPAddr(resolveCtx, conn.Host)
+		if err != nil {
+			return "", fmt.Errorf("resolve host %q: %w", conn.Host, err)
+		}
+		ips = make([]net.IP, 0, len(addrs))
+		for _, a := range addrs {
+			ips = append(ips, a.IP)
+		}
+	}
+	allowed := make([]string, 0, len(ips))
+	seen := make(map[string]struct{}, len(ips))
+	var lastErr error
+	for _, ip := range ips {
+		if err := netguard.Check(ip); err != nil {
+			lastErr = err
+			continue
+		}
+		if addr, ok := netip.AddrFromSlice(ip); ok {
+			s := addr.Unmap().String()
+			if _, dup := seen[s]; !dup {
+				seen[s] = struct{}{}
+				allowed = append(allowed, s)
+			}
+		}
+	}
+	if len(allowed) == 0 {
+		if lastErr != nil {
+			return "", lastErr
+		}
+		return "", fmt.Errorf("host %q resolved to no allowed IP addresses", conn.Host)
+	}
+	return conn.DSNWithHostaddr(allowed), nil
 }

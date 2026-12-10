@@ -92,7 +92,7 @@ func (l *Limiter) get(key string) *attempt {
 	if len(l.attempts) >= maxKeys {
 		l.evict(now)
 		if len(l.attempts) >= maxKeys {
-			l.evictOldest()
+			l.evictOldest(now)
 		}
 	}
 	a := &attempt{windowStart: now, lastSeen: now}
@@ -109,17 +109,25 @@ func (l *Limiter) evict(now time.Time) {
 	}
 }
 
-// evictOldest unconditionally recycles the least recently used slot.
-func (l *Limiter) evictOldest() {
-	var oldestKey string
-	var oldest time.Time
-	first := true
+// evictOldest recycles the least recently used slot, preferring entries that
+// are NOT actively locked out so an attacker cannot flood the table to clear
+// active lockouts. Falls back to the globally oldest entry if all slots are
+// locked.
+func (l *Limiter) evictOldest(now time.Time) {
+	var unlockedKey, anyKey string
+	var unlockedOldest, anyOldest time.Time
+	hasUnlocked, hasAny := false, false
 	for k, v := range l.attempts {
-		if first || v.lastSeen.Before(oldest) {
-			oldestKey, oldest, first = k, v.lastSeen, false
+		if !hasAny || v.lastSeen.Before(anyOldest) {
+			anyKey, anyOldest, hasAny = k, v.lastSeen, true
+		}
+		if !now.Before(v.lockedUntil) && (!hasUnlocked || v.lastSeen.Before(unlockedOldest)) {
+			unlockedKey, unlockedOldest, hasUnlocked = k, v.lastSeen, true
 		}
 	}
-	if !first {
-		delete(l.attempts, oldestKey)
+	if hasUnlocked {
+		delete(l.attempts, unlockedKey)
+	} else if hasAny {
+		delete(l.attempts, anyKey)
 	}
 }

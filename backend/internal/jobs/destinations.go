@@ -240,18 +240,9 @@ func (r *Runner) BuildBackend(ctx context.Context, dest *Destination) (storage.B
 		r.destMu.Unlock()
 		return b, nil
 	}
-	r.destMu.Unlock()
-
-	// Double-check cache after build: a concurrent request may have
-	// published first (round-3 review P1-09 data race on backendFactory).
-	r.destMu.Lock()
-	if b, ok := r.destBackends[dest.ID]; ok {
-		r.destMu.Unlock()
-		return b, nil
-	}
-	r.destMu.Unlock()
-
 	factory := r.backendFactory
+	r.destMu.Unlock()
+
 	if factory == nil {
 		return nil, errors.New("backend factory not initialized")
 	}

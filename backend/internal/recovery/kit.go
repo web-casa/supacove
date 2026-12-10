@@ -12,16 +12,20 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/web-casa/supacove/backend/internal/agekey"
 	platformpkg "github.com/web-casa/supacove/backend/internal/platform"
 )
 
 // KitInput carries everything needed to generate a recovery kit.
+// Recipient MUST come from the backup's own manifest (m.Archive.Encryption.Recipient),
+// never from the instance's current global recipient setting.
 type KitInput struct {
 	BackupUUID       string
 	Platform         platformpkg.Platform
 	ArtifactFileName string
 	SHA256           string
 	KeyID            string
+	Recipient        string
 }
 
 // sanitizeMeta reduces a template field to a fixed safe charset. All fields
@@ -91,6 +95,7 @@ const restoreScriptTemplate = `#!/bin/sh
 # supacove recovery kit
 # Backup UUID: %[1]s
 # Key ID:      %[2]s
+# Encryption:  %[8]s
 # SHA-256:     %[3]s
 # ============================================================
 # HOW TO RUN
@@ -130,34 +135,108 @@ case "$TARGET_URL" in
     exit 2 ;;
 esac
 case "$TARGET_URL" in
-  *://*:*@*|*[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]=*|*[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd][[:space:]]*=*)
-    echo "ERROR: the connection string appears to contain an inline password." >&2
-    echo "libpq accepts 'password = ...' with spaces and any letter case," >&2
-    echo "and passwords in argv are readable by every local user via ps. Use:" >&2
-    echo "  PGPASSWORD='...' sh restore.sh <conninfo_without_password> <file>" >&2
-    exit 2 ;;
+  *://*)
+    case "$TARGET_URL" in
+      *://*:*@*)
+        echo "ERROR: the connection URI appears to contain an inline password." >&2
+        echo "Passwords in argv are readable by every local user via ps. Use:" >&2
+        echo "  PGPASSWORD='...' sh restore.sh <uri_without_password> <file>" >&2
+        exit 2 ;;
+    esac
+    # URI query parameters are restricted to a TLS/timeout allowlist: libpq
+    # decodes percent-escapes in parameter NAMES too, so an allowlist over the
+    # raw (undecoded) key closes the encoded-password bypass.
+    QUERY="${TARGET_URL#*\?}"
+    if [ "$QUERY" != "$TARGET_URL" ]; then
+      REST="$QUERY"
+      while [ -n "$REST" ]; do
+        PAIR="${REST%%%%&*}"
+        case "$REST" in
+          *"&"*) REST="${REST#*&}" ;;
+          *) REST="" ;;
+        esac
+        KEY="${PAIR%%%%=*}"
+        case "$KEY" in
+          sslmode|sslcert|sslkey|sslrootcert|sslnegotiation|connect_timeout|application_name) : ;;
+          *) echo "ERROR: unsupported connection parameter '$KEY'. Only TLS/timeout parameters" >&2
+             echo "are accepted here; pass credentials via PGPASSWORD, never in the URI." >&2
+             exit 2 ;;
+        esac
+      done
+    fi ;;
+  *)
+    # libpq keyword=value conninfo: fail closed on quotes/backslashes (use a
+    # postgresql:// URI for unusual names) and validate every keyword against
+    # a strict allowlist so inline passwords, spaced 'password = ...', and
+    # passfile/options/service parameters cannot slip through while legitimate
+    # values like host=my-password remain accepted.
+    case "$TARGET_URL" in
+      *"'"*|*'"'*|*'\\'*)
+        echo "ERROR: quoted or backslash-escaped libpq conninfo strings are not accepted." >&2
+        echo "Use a plain postgresql:// URI (without password) and pass credentials via PGPASSWORD." >&2
+        exit 2 ;;
+    esac
+    # Normalize spaces around '=' via POSIX tr/sed-free token walk: parse tokens.
+    KV_REM="$TARGET_URL"
+    EXPECT_VAL=0
+    PENDING_KEY=""
+    while [ -n "$KV_REM" ]; do
+      # Trim leading spaces/tabs.
+      while :; do
+        case "$KV_REM" in
+          " "*) KV_REM="${KV_REM# }" ;;
+          "	"*) KV_REM="${KV_REM#	}" ;;
+          *) break ;;
+        esac
+      done
+      [ -n "$KV_REM" ] || break
+      # Extract next whitespace-delimited token.
+      TOK="$KV_REM"
+      case "$KV_REM" in
+        *" "*) TOK="${KV_REM%%%% *}" ;;
+      esac
+      case "$TOK" in
+        *"	"*) TOK="${TOK%%%%	*}" ;;
+      esac
+      KV_REM="${KV_REM#"$TOK"}"
+      if [ "$EXPECT_VAL" = "1" ]; then
+        if [ "$TOK" = "=" ]; then
+          continue
+        fi
+        EXPECT_VAL=0
+        PENDING_KEY=""
+        continue
+      fi
+      case "$TOK" in
+        *=*)
+          K="${TOK%%%%=*}"
+          V="${TOK#*=}"
+          if [ -z "$V" ]; then
+            EXPECT_VAL=1
+            PENDING_KEY="$K"
+          fi ;;
+        *)
+          K="$TOK"
+          EXPECT_VAL=1
+          PENDING_KEY="$K" ;;
+      esac
+      case "$K" in
+        [Hh][Oo][Ss][Tt]|[Hh][Oo][Ss][Tt][Aa][Dd][Dd][Rr]|[Pp][Oo][Rr][Tt]|[Dd][Bb][Nn][Aa][Mm][Ee]|[Uu][Ss][Ee][Rr]|[Ss][Ss][Ll][Mm][Oo][Dd][Ee]|[Ss][Ss][Ll][Cc][Ee][Rr][Tt]|[Ss][Ss][Ll][Kk][Ee][Yy]|[Ss][Ss][Ll][Rr][Oo][Oo][Tt][Cc][Ee][Rr][Tt]|[Ss][Ss][Ll][Nn][Ee][Gg][Oo][Tt][Ii][Aa][Tt][Ii][Oo][Nn]|[Cc][Oo][Nn][Nn][Ee][Cc][Tt]_[Tt][Ii][Mm][Ee][Oo][Uu][Tt]|[Aa][Pp][Pp][Ll][Ii][Cc][Aa][Tt][Ii][Oo][Nn]_[Nn][Aa][Mm][Ee]) : ;;
+        [Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd])
+          echo "ERROR: the connection string appears to contain an inline password." >&2
+          echo "Pass credentials via PGPASSWORD, never in the connection string." >&2
+          exit 2 ;;
+        *)
+          echo "ERROR: unsupported connection parameter '$K'. Only host/port/dbname/user" >&2
+          echo "and TLS/timeout parameters are accepted; pass credentials via PGPASSWORD." >&2
+          exit 2 ;;
+      esac
+    done
+    if [ "$EXPECT_VAL" = "1" ] && [ -n "$PENDING_KEY" ]; then
+      echo "ERROR: malformed connection string (missing value for '$PENDING_KEY')." >&2
+      exit 2
+    fi ;;
 esac
-# URI query parameters are restricted to a TLS/timeout allowlist: libpq
-# decodes percent-escapes in parameter NAMES too, so an allowlist over the
-# raw (undecoded) key closes the encoded-password bypass.
-QUERY="${TARGET_URL#*\?}"
-if [ "$QUERY" != "$TARGET_URL" ]; then
-  REST="$QUERY"
-  while [ -n "$REST" ]; do
-    PAIR="${REST%%%%&*}"
-    case "$REST" in
-      *"&"*) REST="${REST#*&}" ;;
-      *) REST="" ;;
-    esac
-    KEY="${PAIR%%%%=*}"
-    case "$KEY" in
-      sslmode|sslcert|sslkey|sslrootcert|sslnegotiation|connect_timeout|application_name) : ;;
-      *) echo "ERROR: unsupported connection parameter '$KEY'. Only TLS/timeout parameters" >&2
-         echo "are accepted here; pass credentials via PGPASSWORD, never in the URI." >&2
-         exit 2 ;;
-    esac
-  done
-fi
 case "$AGE_IDENTITY_FILE" in
   /*) : ;;
   *) echo "ERROR: AGE_IDENTITY_FILE must be an absolute path." >&2; exit 2 ;;
@@ -169,6 +248,7 @@ for tool in age pg_restore psql; do
     exit 3
   fi
 done
+%[9]s
 
 if [ ! -f "$ENCRYPTED_FILE" ]; then
   echo "ERROR: encrypted backup file not found: $ENCRYPTED_FILE" >&2
@@ -177,9 +257,9 @@ fi
 
 HASH_HEX=""
 if command -v sha256sum >/dev/null 2>&1; then
-  HASH_HEX=$(sha256sum "$ENCRYPTED_FILE" 2>/dev/null | cut -d' ' -f1)
+  HASH_HEX=$(sha256sum < "$ENCRYPTED_FILE" 2>/dev/null | cut -d' ' -f1)
 elif command -v shasum >/dev/null 2>&1; then
-  HASH_HEX=$(shasum -a 256 "$ENCRYPTED_FILE" 2>/dev/null | cut -d' ' -f1)
+  HASH_HEX=$(shasum -a 256 < "$ENCRYPTED_FILE" 2>/dev/null | cut -d' ' -f1)
 else
   echo "ERROR: no sha256 tool available (need sha256sum or shasum)." >&2
   exit 3
@@ -200,11 +280,15 @@ trap 'exit 143' TERM
 trap 'exit 129' HUP
 
 echo "[1/4] Checking target..."
-PRE_TABLES=$(psql --dbname="$TARGET_URL" -X -v ON_ERROR_STOP=1 -At -c "SELECT count(*) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema','pg_toast')")
-if [ -z "$PRE_TABLES" ]; then
+PRE_TABLES=$(psql --dbname="$TARGET_URL" -X -v ON_ERROR_STOP=1 -At -c "SELECT count(*) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema','pg_toast')") || {
   echo "ERROR: could not read the target database state (connection or permission problem)." >&2
   exit 1
-fi
+}
+case "$PRE_TABLES" in
+  ''|*[!0-9]*)
+    echo "ERROR: could not read the target database state (non-numeric table count)." >&2
+    exit 1 ;;
+esac
 if [ "$PRE_TABLES" != "0" ] && [ "${SUPACOVE_ALLOW_NONEMPTY:-${SUPABACKUP_ALLOW_NONEMPTY:-0}}" != "1" ]; then
   echo "ERROR: target database is NOT empty ($PRE_TABLES user tables)." >&2
   echo "A failed restore into a non-empty target can leave it PARTIALLY written." >&2
@@ -276,7 +360,6 @@ if [ "$PROFILE" = "supabase" ]; then
   done < "$TOC_FILE"
   MISSING=""
   SKIPPED=0
-  : > "$USE_FILE"
   while IFS= read -r LINE || [ -n "$LINE" ]; do
     if toc_record "$LINE"; then
       case "$RECORD" in
@@ -288,20 +371,43 @@ if [ "$PROFILE" = "supabase" ]; then
         "EXTENSION - "*)
           EXT="${RECORD#EXTENSION - }"
           EXT="${EXT%%%% *}"
-          case "$NL$AVAILABLE$NL" in
-            *"$NL$EXT$NL"*) : ;;
-            *) MISSING="$MISSING $EXT" ;;
-          esac ;;
+          EXT_FOUND=0
+          AV_REM="$AVAILABLE"
+          while [ -n "$AV_REM" ]; do
+            case "$AV_REM" in
+              *"$NL"*)
+                AV_ITEM="${AV_REM%%%%"$NL"*}"
+                AV_REM="${AV_REM#*"$NL"}" ;;
+              *)
+                AV_ITEM="$AV_REM"
+                AV_REM="" ;;
+            esac
+            if [ "$AV_ITEM" = "$EXT" ]; then
+              EXT_FOUND=1
+              break
+            fi
+          done
+          if [ "$EXT_FOUND" = "0" ]; then
+            MISSING="$MISSING $EXT"
+          fi ;;
       esac
     fi
-    printf '%%s\n' "$LINE" >> "$USE_FILE"
-  done < "$TOC_FILE"
+    printf '%%s\n' "$LINE"
+  done < "$TOC_FILE" > "$USE_FILE"
   if [ -n "$MISSING" ]; then
     echo "ERROR: the target server cannot install these extensions of the archive:$MISSING" >&2
     echo "Nothing was written. Restore onto a server that has them — the" >&2
     echo "supabase/postgres image ships Supabase's own — or install them first." >&2
     exit 1
   fi
+  # Hosted Supabase projects grant privileges on schema realtime to
+  # supabase_realtime_admin, a platform role absent from stock supabase/postgres
+  # Docker images. Ensure it exists (NOLOGIN) so pg_restore --exit-on-error does
+  # not fail on the realtime schema ACL.
+  psql --dbname="$TARGET_URL" -X -v ON_ERROR_STOP=1 -q -c "DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'supabase_realtime_admin') THEN CREATE ROLE supabase_realtime_admin NOLOGIN; END IF; END \$\$;" || {
+    echo "ERROR: could not ensure hosted Supabase role supabase_realtime_admin on target." >&2
+    exit 1
+  }
   echo "Supabase profile: $SKIPPED archive entries left out (the grant on graphql_public.graphql, a function Supabase creates itself)."
   if ! pg_restore --dbname="$TARGET_URL" --exit-on-error --no-owner --use-list="$USE_FILE" "$DUMP_FILE"; then
     echo "ERROR: pg_restore failed. The target may be PARTIALLY written;" >&2
@@ -338,11 +444,80 @@ esac`
 	}
 	want := strconv.FormatInt(expectedTables, 10)
 	return parse + `
-if [ "$POST_TABLES" != "` + want + `" ]; then
-  echo "ERROR: expected ` + want + ` user tables (per the manifest), got $POST_TABLES." >&2
-  echo "The restore completed without SQL errors but the object set does not match; treat the backup as suspect." >&2
-  exit 1
+if [ "$PRE_TABLES" = "0" ]; then
+  if [ "$POST_TABLES" != "` + want + `" ]; then
+    echo "ERROR: expected ` + want + ` user tables (per the manifest), got $POST_TABLES." >&2
+    echo "The restore completed without SQL errors but the object set does not match; treat the backup as suspect." >&2
+    exit 1
+  fi
+else
+  ADDED_TABLES=$((POST_TABLES - PRE_TABLES))
+  if [ "$ADDED_TABLES" != "` + want + `" ]; then
+    echo "ERROR: expected ` + want + ` restored user tables (pre=$PRE_TABLES, post=$POST_TABLES, delta=$ADDED_TABLES)." >&2
+    echo "The restore completed without SQL errors into a non-empty target, but the table delta does not match the manifest." >&2
+    exit 1
+  fi
 fi`
+}
+
+// pqAgeVersionCheck is a pure-POSIX, single-line-command (no backslash
+// continuations, no external grep/tr/awk) check emitted for ML-KEM-768 +
+// X25519 hybrid archives. It fails fast with exit 3 on stable versions below
+// 1.3.0 (including 1.3.0 prereleases such as 1.3.0-rc.1) and warns on
+// unparseable version strings (such as "(devel)") before attempting decryption.
+const pqAgeVersionCheck = `
+AGE_RAW=$(age --version 2>/dev/null) || AGE_RAW=""
+AGE_TOK=""
+for _tok in $AGE_RAW; do
+  case "$_tok" in
+    v[0-9]*.*|[0-9]*.*) AGE_TOK="$_tok"; break ;;
+  esac
+done
+AGE_VER="${AGE_TOK#v}"
+if [ -n "$AGE_VER" ]; then
+  AGE_BASE="${AGE_VER%%+*}"
+  AGE_PRE=""
+  case "$AGE_BASE" in
+    *-*) AGE_PRE="${AGE_BASE#*-}"; AGE_BASE="${AGE_BASE%%-*}" ;;
+  esac
+  AGE_MAJ="${AGE_BASE%%.*}"
+  AGE_REST="${AGE_BASE#*.}"
+  AGE_MIN="${AGE_REST%%.*}"
+  AGE_PATCH="0"
+  case "$AGE_REST" in
+    *.*) AGE_PATCH="${AGE_REST#*.}"; AGE_PATCH="${AGE_PATCH%%.*}" ;;
+  esac
+  case "$AGE_MAJ:$AGE_MIN:$AGE_PATCH" in
+    *[!0-9:]*|:*|*:*:|*::*)
+      echo "WARNING: could not parse age version '$AGE_RAW'; proceeding, but post-quantum hybrid archives require age >= 1.3.0." >&2 ;;
+    *)
+      AGE_TOO_OLD=0
+      if [ "$AGE_MAJ" -lt 1 ]; then
+        AGE_TOO_OLD=1
+      elif [ "$AGE_MAJ" -eq 1 ] && [ "$AGE_MIN" -lt 3 ]; then
+        AGE_TOO_OLD=1
+      elif [ "$AGE_MAJ" -eq 1 ] && [ "$AGE_MIN" -eq 3 ] && [ "$AGE_PATCH" -eq 0 ] && [ -n "$AGE_PRE" ]; then
+        AGE_TOO_OLD=1
+      fi
+      if [ "$AGE_TOO_OLD" = "1" ]; then
+        echo "ERROR: this backup uses ML-KEM-768 + X25519 post-quantum hybrid encryption, which requires stable age >= 1.3.0 (found: $AGE_TOK)." >&2
+        echo "Upgrade age from https://github.com/FiloSottile/age/releases and retry." >&2
+        exit 3
+      fi ;;
+  esac
+else
+  echo "WARNING: could not determine age version (output: '$AGE_RAW'); proceeding, but post-quantum hybrid archives require age >= 1.3.0." >&2
+fi`
+
+func encryptionFor(recipient string) (header string, versionCheck string) {
+	switch agekey.Algorithm(recipient) {
+	case agekey.AlgorithmHybrid:
+		return "ML-KEM-768 + X25519 (post-quantum hybrid; requires age >= 1.3.0)", pqAgeVersionCheck
+	case agekey.AlgorithmClassic:
+		return "X25519 (classic; requires age >= 1.0)", ""
+	default:
+		return "unknown (manifest omitted recipient; if post-quantum, requires age >= 1.3.0)", ""
+	}
 }
 
 // GenerateRestoreScript returns a self-contained restore.sh script. The
@@ -370,6 +545,7 @@ func GenerateRestoreScriptWithTables(in KitInput, expectedTables int64) string {
 	if in.Platform == platformpkg.Supabase {
 		profile = "supabase"
 	}
+	encHeader, versionCheck := encryptionFor(in.Recipient)
 	return fmt.Sprintf(restoreScriptTemplate,
 		sanitizeMeta(in.BackupUUID),
 		sanitizeMeta(in.KeyID),
@@ -377,7 +553,9 @@ func GenerateRestoreScriptWithTables(in KitInput, expectedTables int64) string {
 		sanitizeMeta(in.ArtifactFileName),
 		noteLines.String(),
 		tablesCheckFor(expectedTables),
-		profile)
+		profile,
+		encHeader,
+		versionCheck)
 }
 
 // GenerateRecoveryGuide returns platform-specific recovery guidance text.

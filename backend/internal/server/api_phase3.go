@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,7 +12,6 @@ import (
 	"github.com/web-casa/supacove/backend/internal/api"
 	"github.com/web-casa/supacove/backend/internal/i18n"
 	"github.com/web-casa/supacove/backend/internal/jobs"
-	"github.com/web-casa/supacove/backend/internal/pgclient"
 	"github.com/web-casa/supacove/backend/internal/redact"
 )
 
@@ -48,7 +48,7 @@ func (a *apiService) ListDestinations(ctx context.Context, _ api.ListDestination
 	dests, err := a.srv.runner.ListDestinations(ctx)
 	if err != nil {
 		a.srv.log.Error("list destinations", "err", err)
-		return api.ListDestinations500JSONResponse{}, nil
+		return api.ListDestinations500JSONResponse{InternalJSONResponse: internalBody(ctx)}, nil
 	}
 	out := make([]api.Destination, 0, len(dests))
 	for _, d := range dests {
@@ -65,6 +65,12 @@ func (a *apiService) CreateDestination(ctx context.Context, request api.CreateDe
 	platform := "s3"
 	if body.Platform != nil {
 		platform = string(*body.Platform)
+	}
+	if body.KeepRemote != nil && *body.KeepRemote < 1 {
+		return api.CreateDestination400JSONResponse{Code: "invalid_request", Message: i18n.T(ctx, "keepRemote must be at least 1", "keepRemote 至少为 1")}, nil
+	}
+	if body.KeepDays != nil && *body.KeepDays < 0 {
+		return api.CreateDestination400JSONResponse{Code: "invalid_request", Message: i18n.T(ctx, "keepDays must be non-negative", "keepDays 不能为负数")}, nil
 	}
 	in := jobs.Destination{
 		Name:      body.Name,
@@ -101,7 +107,8 @@ func (a *apiService) CreateDestination(ctx context.Context, request api.CreateDe
 
 	dest, err := a.srv.runner.GetDestination(ctx, id)
 	if err != nil {
-		return api.CreateDestination500JSONResponse{}, nil
+		a.srv.log.Error("get destination after create", "id", id, "err", err)
+		return api.CreateDestination500JSONResponse{InternalJSONResponse: internalBody(ctx)}, nil
 	}
 	a.srv.log.Info("destination created", "id", id, "name", dest.Name,
 		"platform", dest.Platform, "bucket", dest.Bucket)
@@ -130,11 +137,13 @@ func (a *apiService) TestDestination(ctx context.Context, request api.TestDestin
 		return api.TestDestination404JSONResponse{Code: "not_found", Message: i18n.T(ctx, "destination not found", "目的地不存在")}, nil
 	}
 	if err != nil {
-		return api.TestDestination500JSONResponse{}, nil
+		a.srv.log.Error("get destination for test", "id", request.Id, "err", err)
+		return api.TestDestination500JSONResponse{InternalJSONResponse: internalBody(ctx)}, nil
 	}
 	diag, ok := a.srv.runner.DiagnosticTester(ctx, dest)
 	if !ok {
-		return api.TestDestination500JSONResponse{}, nil
+		a.srv.log.Error("destination diagnostic tester unavailable", "id", request.Id)
+		return api.TestDestination500JSONResponse{InternalJSONResponse: internalBody(ctx)}, nil
 	}
 	if err := diag.DiagnosticTest(ctx); err != nil {
 		return api.TestDestination422JSONResponse{Code: "diagnostic_test_failed",
@@ -150,7 +159,7 @@ func (a *apiService) ReconcileDestination(ctx context.Context, request api.Recon
 	}
 	if err != nil {
 		a.srv.log.Error("reconcile", "err", err)
-		return api.ReconcileDestination500JSONResponse{}, nil
+		return api.ReconcileDestination500JSONResponse{InternalJSONResponse: internalBody(ctx)}, nil
 	}
 	return api.ReconcileDestination200JSONResponse{
 		DestinationId: report.DestinationID,
@@ -177,7 +186,7 @@ func (a *apiService) AssignDatabaseDestination(ctx context.Context, request api.
 			return api.AssignDatabaseDestination409JSONResponse{Code: "not_assignable", Message: i18n.T(ctx, "destination not found", "目的地不存在")}, nil
 		}
 		a.srv.log.Error("assign destination", "err", err)
-		return api.AssignDatabaseDestination500JSONResponse{}, nil
+		return api.AssignDatabaseDestination500JSONResponse{InternalJSONResponse: internalBody(ctx)}, nil
 	}
 	return api.AssignDatabaseDestination200JSONResponse{Status: api.Ok}, nil
 }
@@ -226,9 +235,10 @@ func (a *apiService) GetTaskDownloadURL(ctx context.Context, request api.GetTask
 		return api.GetTaskDownloadURL404JSONResponse{Code: "not_found", Message: i18n.T(ctx, "task not found", "任务不存在")}, nil
 	}
 	if err != nil {
-		return api.GetTaskDownloadURL500JSONResponse{}, nil
+		a.srv.log.Error("get task for download url", "job", request.Id, "err", err)
+		return api.GetTaskDownloadURL500JSONResponse{InternalJSONResponse: internalBody(ctx)}, nil
 	}
-	if t.RemoteState != "committed" || t.RemoteObjectKey == "" {
+	if t.Status != "succeeded" || t.RemoteState != "committed" || t.RemoteObjectKey == "" {
 		return api.GetTaskDownloadURL409JSONResponse{Code: "not_remotely_committed",
 			Message: i18n.T(ctx, "this backup is not committed to a remote destination", "这份备份尚未提交到远端目的地")}, nil
 	}
@@ -241,13 +251,13 @@ func (a *apiService) GetTaskDownloadURL(ctx context.Context, request api.GetTask
 	}
 	if err != nil {
 		a.srv.log.Error("download backend", "err", err)
-		return api.GetTaskDownloadURL500JSONResponse{}, nil
+		return api.GetTaskDownloadURL500JSONResponse{InternalJSONResponse: internalBody(ctx)}, nil
 	}
 	const ttl = 15 * time.Minute
 	url, err := backend.Presign(ctx, t.RemoteObjectKey, ttl)
 	if err != nil {
 		a.srv.log.Error("presign failed", "err", err)
-		return api.GetTaskDownloadURL500JSONResponse{}, nil
+		return api.GetTaskDownloadURL500JSONResponse{InternalJSONResponse: internalBody(ctx)}, nil
 	}
 	return api.GetTaskDownloadURL200JSONResponse{
 		Url:       url,
@@ -264,14 +274,16 @@ func (a *apiService) DownloadTask(ctx context.Context, request api.DownloadTaskR
 		return api.DownloadTask404JSONResponse{Code: "not_found", Message: i18n.T(ctx, "task not found", "任务不存在")}, nil
 	}
 	if err != nil {
-		return api.DownloadTask500JSONResponse{}, nil
+		a.srv.log.Error("get task for download", "job", request.Id, "err", err)
+		return api.DownloadTask500JSONResponse{InternalJSONResponse: internalBody(ctx)}, nil
 	}
 	if t.Status != "succeeded" {
 		return api.DownloadTask404JSONResponse{Code: "not_available", Message: i18n.T(ctx, "no local artifact for this task", "该任务没有本地工件")}, nil
 	}
 	artifactPath, err := a.srv.runner.TaskArtifactPath(ctx, request.Id)
 	if err != nil {
-		return api.DownloadTask500JSONResponse{}, nil
+		a.srv.log.Error("task artifact path", "job", request.Id, "err", err)
+		return api.DownloadTask500JSONResponse{InternalJSONResponse: internalBody(ctx)}, nil
 	}
 	if artifactPath == "" {
 		return api.DownloadTask404JSONResponse{Code: "not_available",
@@ -283,7 +295,10 @@ func (a *apiService) DownloadTask(ctx context.Context, request api.DownloadTaskR
 		return api.DownloadTask404JSONResponse{Code: "not_available", Message: i18n.T(ctx, "artifact file no longer present", "工件文件已不存在")}, nil
 	}
 	return api.DownloadTask200ApplicationoctetStreamResponse{
-		Body:          f,
+		Body: f,
+		Headers: api.DownloadTask200ResponseHeaders{
+			ContentDisposition: fmt.Sprintf(`attachment; filename="backup-job%d.dump.age"`, request.Id),
+		},
 		ContentLength: st.Size(),
 	}, nil
 }
@@ -298,7 +313,8 @@ func (a *apiService) DownloadRecoveryKit(ctx context.Context, request api.Downlo
 		return api.DownloadRecoveryKit404JSONResponse{Code: "not_found", Message: i18n.T(ctx, "task not found", "任务不存在")}, nil
 	}
 	if err != nil {
-		return api.DownloadRecoveryKit500JSONResponse{}, nil
+		a.srv.log.Error("get task for kit download", "job", request.Id, "err", err)
+		return api.DownloadRecoveryKit500JSONResponse{InternalJSONResponse: internalBody(ctx)}, nil
 	}
 	if t.Status != "succeeded" || !t.HasRecoveryKit {
 		return api.DownloadRecoveryKit404JSONResponse{Code: "not_available",
@@ -311,7 +327,10 @@ func (a *apiService) DownloadRecoveryKit(ctx context.Context, request api.Downlo
 			Message: i18n.T(ctx, "recovery kit file no longer present; it is regenerated at the next startup", "恢复套件文件已不存在；下次启动时会重新生成")}, nil
 	}
 	return api.DownloadRecoveryKit200TextxShellscriptResponse{
-		Body:          f,
+		Body: f,
+		Headers: api.DownloadRecoveryKit200ResponseHeaders{
+			ContentDisposition: fmt.Sprintf(`attachment; filename="restore-job%d.sh"`, request.Id),
+		},
 		ContentLength: st.Size(),
 	}, nil
 }
@@ -329,5 +348,3 @@ func derefInt(v *int, def int) int {
 	}
 	return *v
 }
-
-var _ = pgclient.ClassNetwork

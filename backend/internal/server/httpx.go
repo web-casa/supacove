@@ -65,10 +65,10 @@ func originParts(origin string) (scheme, host, port string, err error) {
 	} else if h == "" {
 		return "", "", "", errors.New("empty origin host")
 	}
-	return strings.ToLower(u.Scheme), h, effectivePort(strings.ToLower(u.Scheme), h, p), nil
+	return strings.ToLower(u.Scheme), h, effectivePort(strings.ToLower(u.Scheme), p), nil
 }
 
-func effectivePort(scheme, host, port string) string {
+func effectivePort(scheme, port string) string {
 	if port != "" {
 		if _, err := strconv.ParseUint(port, 10, 16); err != nil {
 			return port // invalid port cannot match anything

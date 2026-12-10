@@ -9,7 +9,7 @@ PORT="${SB_E2E_PORT:-36470}"
 DATA="$(mktemp -d /tmp/sb-e2e.XXXXXX)"
 PID=""   # bound BEFORE the trap: an early make failure must not hit an
          # unbound variable inside the EXIT handler (fresh-review P2-2)
-trap 'kill "${PID:-}" 2>/dev/null || true; rm -rf "$DATA"' EXIT
+trap 'if [ -n "${PID:-}" ]; then kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true; fi; rm -rf "$DATA"' EXIT
 
 make frontend backend
 SB_DATA_DIR="$DATA" SB_ADDR="127.0.0.1:$PORT" ./bin/supacove serve &

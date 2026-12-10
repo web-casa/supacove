@@ -18,9 +18,11 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/web-casa/supacove/backend/internal/agekey"
 	"github.com/web-casa/supacove/backend/internal/manifest"
 	"github.com/web-casa/supacove/backend/internal/outbox"
 	"github.com/web-casa/supacove/backend/internal/pgclient"
+	redactpkg "github.com/web-casa/supacove/backend/internal/redact"
 	"github.com/web-casa/supacove/backend/internal/verifier"
 )
 
@@ -59,7 +61,8 @@ func (r *Runner) SetVerifyIdentity(identity string) { r.verifyIdentity = identit
 // Must be called before Start. Empty string disables the fallback.
 func (r *Runner) SetHeartbeatURL(url string) { r.heartbeatURL = url }
 
-// SetVerifyTimeout overrides the per-run verification budget (test hook).
+// SetVerifyTimeout overrides the per-run verification budget (configured via
+// SB_VERIFY_TIMEOUT or test hooks).
 func (r *Runner) SetVerifyTimeout(d time.Duration) {
 	if d > 0 {
 		r.verifyTimeout = d
@@ -134,6 +137,7 @@ func (r *Runner) releaseVerifyLease(jobID int64) {
 // configured it writes the explicit skip state instead of queueing into
 // the void. Caller is the runJob success path.
 func (r *Runner) enqueueVerification(jobID int64, redact func(string) string) {
+	redact = r.verifyRedactor(redact)
 	if r.verifier == nil {
 		r.finishVerification(jobID, "skipped",
 			"restore verification is not enabled on this instance (SB_VERIFY_ENABLED; see ADR-004)", redact, nil)
@@ -179,18 +183,40 @@ func (r *Runner) ResumePendingVerifications(ctx context.Context) {
 		return
 	}
 
+	redactResumed := r.verifyRedactor(pgclientSanitize)
 	if r.verifier == nil || r.verifyIdentity == "" {
 		reason := "restore verification is not enabled on this instance (SB_VERIFY_ENABLED; see ADR-004)"
 		if r.verifier != nil {
 			reason = "verification enabled but no age identity provided (SB_VERIFY_IDENTITY_FILE)"
 		}
 		for _, id := range ids {
-			r.finishVerification(id, "skipped", reason, pgclientSanitize, nil)
+			r.finishVerification(id, "skipped", reason, redactResumed, nil)
 		}
 		return
 	}
 	for _, id := range ids {
-		r.enqueueVerification(id, pgclientSanitize)
+		r.enqueueVerification(id, redactResumed)
+	}
+}
+
+// verifyRedactor wraps base so the configured verification identity (raw and
+// extracted key line) is always scrubbed before any truncation or persistence.
+func (r *Runner) verifyRedactor(base func(string) string) func(string) string {
+	var secrets []string
+	if r.verifyIdentity != "" {
+		secrets = append(secrets, r.verifyIdentity)
+		if keyLine := agekey.IdentityKeyLine(r.verifyIdentity); keyLine != "" && keyLine != r.verifyIdentity {
+			secrets = append(secrets, keyLine)
+		}
+	}
+	return func(msg string) string {
+		if len(secrets) > 0 {
+			msg = redactpkg.Secrets(secrets, msg)
+		}
+		if base != nil {
+			msg = base(msg)
+		}
+		return pgclient.SanitizeMessage(msg)
 	}
 }
 
@@ -198,6 +224,17 @@ func (r *Runner) ResumePendingVerifications(ctx context.Context) {
 // where the originating run's secret list is gone: the shared message
 // scrubber still removes credential-shaped substrings.
 func pgclientSanitize(msg string) string { return pgclient.SanitizeMessage(msg) }
+
+// verifyFetchDir returns the directory for temporary remote downloads during
+// bucket-only verification. Keeping fetched files under the verifier's own
+// baseDir isolates them from dumper's staging quota watchdog AND ensures
+// verifier.CleanupResidual removes crash residue at startup.
+func (r *Runner) verifyFetchDir() string {
+	if bd, ok := r.verifier.(interface{ BaseDir() string }); ok && bd.BaseDir() != "" {
+		return bd.BaseDir()
+	}
+	return r.stagingDir
+}
 
 // fetchRemoteArtifact retrieves the committed remote ciphertext when the
 // local staged copy is gone (bucket-only backup), so the verification chain
@@ -224,7 +261,7 @@ func (r *Runner) fetchRemoteArtifact(ctx context.Context, jobID int64) (string, 
 		return "", fmt.Errorf("remote read %s: %w", objKey, err)
 	}
 	defer rc.Close()
-	local := filepath.Join(r.stagingDir, fmt.Sprintf("verify-fetch-job%d.dump.age", jobID))
+	local := filepath.Join(r.verifyFetchDir(), fmt.Sprintf("fetch-job%d.dump.age", jobID))
 	f, err := os.OpenFile(local, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return "", err
@@ -264,7 +301,7 @@ func (r *Runner) fetchRemoteManifest(ctx context.Context, jobID int64) (string, 
 		return "", fmt.Errorf("remote manifest read %s: %w", manKey, err)
 	}
 	defer rc.Close()
-	local := filepath.Join(r.stagingDir, fmt.Sprintf("verify-fetch-job%d.manifest.json", jobID))
+	local := filepath.Join(r.verifyFetchDir(), fmt.Sprintf("fetch-job%d.manifest.json", jobID))
 	f, err := os.OpenFile(local, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return "", err
@@ -285,12 +322,12 @@ func (r *Runner) fetchRemoteManifest(ctx context.Context, jobID int64) (string, 
 // ('pending'), anything else an explicit skip with the lease released
 // (round-3 R3-P2-02: shutdown must never end in a terminal state).
 func (r *Runner) settleOrRequeue(lifeCtx context.Context, req verifyRequest, detail string) {
+	r.releaseVerifyLease(req.jobID)
 	if lifeCtx.Err() != nil {
 		r.finishVerification(req.jobID, "pending",
 			"verification interrupted by instance shutdown; re-queued for the next startup", req.redact, nil)
 		return
 	}
-	r.releaseVerifyLease(req.jobID)
 	r.finishVerification(req.jobID, "skipped", detail, req.redact, nil)
 }
 
@@ -330,13 +367,13 @@ func (r *Runner) runVerification(lifeCtx context.Context, req verifyRequest) {
 		// bucket-only backups still verify (round-2/3 P1-05).
 		local, ferr := r.fetchRemoteArtifact(vCtx, jobID)
 		if ferr != nil {
+			r.releaseVerifyLease(jobID)
 			if lifeCtx.Err() != nil {
 				// Shutdown during load/fetch: inconclusive, requeue.
 				r.finishVerification(jobID, "pending",
 					"verification interrupted by instance shutdown; re-queued for the next startup", req.redact, nil)
 				return
 			}
-			r.releaseVerifyLease(jobID)
 			r.finishVerification(jobID, "skipped",
 				"staged artifact absent and remote fetch impossible: "+req.redact(ferr.Error()), req.redact, nil)
 			return
@@ -359,14 +396,23 @@ func (r *Runner) runVerification(lifeCtx context.Context, req verifyRequest) {
 	mb, merr := os.ReadFile(manifestPath)
 	if merr != nil {
 		if local, ferr := r.fetchRemoteManifest(vCtx, jobID); ferr == nil {
+			defer func() { _ = os.Remove(local) }() // always clean up downloaded manifest copy
 			if mb2, rerr := os.ReadFile(local); rerr == nil {
 				mb = mb2
 				merr = nil
-				defer func() { _ = os.Remove(local) }() // downloaded verification copy; throwaway by contract
 			}
+		} else if lifeCtx.Err() != nil {
+			r.finishVerification(jobID, "pending",
+				"verification interrupted by instance shutdown; re-queued for the next startup", req.redact, nil)
+			return
 		}
 	}
 	if merr != nil {
+		if lifeCtx.Err() != nil {
+			r.finishVerification(jobID, "pending",
+				"verification interrupted by instance shutdown; re-queued for the next startup", req.redact, nil)
+			return
+		}
 		r.finishVerification(jobID, "skipped",
 			"manifest unreadable ("+pgclient.SanitizeMessage(merr.Error())+"); expected-object baseline unavailable — restore the manifest or verify manually with the recovery kit", req.redact, nil)
 		return
@@ -385,6 +431,14 @@ func (r *Runner) runVerification(lifeCtx context.Context, req verifyRequest) {
 	for _, e := range m.Dependencies.Extensions {
 		expectedExts = append(expectedExts, e.Name)
 	}
+	var jobPlatform string
+	_ = r.authDB.QueryRow(`SELECT COALESCE(platform,'') FROM jobs WHERE id = ?`, jobID).Scan(&jobPlatform)
+	sourceMajor := 0
+	if m.Source.ServerVersion != "" {
+		if maj, err := pgclient.ServerMajor(m.Source.ServerVersion); err == nil {
+			sourceMajor = maj
+		}
+	}
 
 	res := r.verifier.Verify(vCtx, verifier.Input{
 		CiphertextPath:     ciphertextPath,
@@ -392,6 +446,8 @@ func (r *Runner) runVerification(lifeCtx context.Context, req verifyRequest) {
 		Identity:           r.verifyIdentity,
 		ExpectedTables:     expectedTables,
 		ExpectedExtensions: expectedExts,
+		Platform:           jobPlatform,
+		SourceMajor:        sourceMajor,
 		Timeout:            r.verifyTimeout,
 	})
 	// A run cut short by INSTANCE SHUTDOWN (not by its own timeout) is

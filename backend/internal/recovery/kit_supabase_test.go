@@ -89,6 +89,7 @@ case "$*" in
 `+o.available+`
 EXT
     ;;
+  *supabase_realtime_admin*) : ;;
   *) n=$(cat '`+dir+`/.count' 2>/dev/null || echo 0)
      echo 1 > '`+dir+`/.count'
      if [ "$n" = "0" ]; then echo 0; else echo 5; fi ;;

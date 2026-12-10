@@ -173,7 +173,7 @@ const (
 
 // AgeRecipientRequest defines model for AgeRecipientRequest.
 type AgeRecipientRequest struct {
-	// Recipient age recipient string (age1…).
+	// Recipient age recipient string (age1… classic X25519 or age1pq1… ML-KEM-768 + X25519 post-quantum hybrid).
 	Recipient string `json:"recipient"`
 }
 
@@ -416,7 +416,7 @@ type ScheduleConfig struct {
 	// HeartbeatPeriodHours Expected backup period for the dead-man switch. 0 means success pings are NOT sent (without a period there are no silence semantics to vouch for); fail pings still fire. A heartbeatUrl (except the "-" disable marker) requires a positive period.
 	HeartbeatPeriodHours int `json:"heartbeatPeriodHours"`
 
-	// HeartbeatUrl Dead-man switch URL (http/https). Empty inherits the process fallback (SB_HEARTBEAT_URL); the reserved value "-" explicitly disables the heartbeat for this database.
+	// HeartbeatUrl Redacted display value of the dead-man switch URL (scheme://host/*** when configured, encrypted at rest). Empty inherits the process fallback (SB_HEARTBEAT_URL); the reserved value "-" explicitly disables the heartbeat for this database. Omit this field in PUT to preserve the stored URL unchanged.
 	HeartbeatUrl    *string `json:"heartbeatUrl,omitempty"`
 	LastHeartbeatAt *int64  `json:"lastHeartbeatAt"`
 	LastScheduledAt *int64  `json:"lastScheduledAt"`
@@ -554,7 +554,7 @@ type Webhook struct {
 	Id        int64           `json:"id"`
 	Name      string          `json:"name"`
 
-	// Url Returned only to the authenticated admin; never logged by the server.
+	// Url Redacted display value of the webhook URL (scheme://host/***, encrypted at rest). Never logged by the server; use POST /webhooks/{id}/test to test a saved target.
 	Url string `json:"url"`
 }
 
@@ -742,6 +742,9 @@ type ServerInterface interface {
 	// Soft-delete a webhook target.
 	// (DELETE /webhooks/{id})
 	DeleteWebhook(w http.ResponseWriter, r *http.Request, id int64)
+	// Synchronously deliver a test event to a saved webhook by id.
+	// (POST /webhooks/{id}/test)
+	TestWebhookById(w http.ResponseWriter, r *http.Request, id int64)
 }
 
 // Unimplemented server implementation that returns http.StatusNotImplemented for each endpoint.
@@ -955,6 +958,12 @@ func (_ Unimplemented) TestWebhook(w http.ResponseWriter, r *http.Request) {
 // Soft-delete a webhook target.
 // (DELETE /webhooks/{id})
 func (_ Unimplemented) DeleteWebhook(w http.ResponseWriter, r *http.Request, id int64) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// Synchronously deliver a test event to a saved webhook by id.
+// (POST /webhooks/{id}/test)
+func (_ Unimplemented) TestWebhookById(w http.ResponseWriter, r *http.Request, id int64) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -1851,6 +1860,37 @@ func (siw *ServerInterfaceWrapper) DeleteWebhook(w http.ResponseWriter, r *http.
 	handler.ServeHTTP(w, r)
 }
 
+// TestWebhookById operation middleware
+func (siw *ServerInterfaceWrapper) TestWebhookById(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+
+	// ------------- Path parameter "id" -------------
+	var id int64
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, CookieAuthScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.TestWebhookById(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 type UnescapedCookieParamError struct {
 	ParamName string
 	Err       error
@@ -2068,6 +2108,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Delete(options.BaseURL+"/webhooks/{id}", wrapper.DeleteWebhook)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/webhooks/{id}/test", wrapper.TestWebhookById)
 	})
 
 	return r
@@ -3181,8 +3224,13 @@ type DownloadTaskResponseObject interface {
 	VisitDownloadTaskResponse(w http.ResponseWriter) error
 }
 
+type DownloadTask200ResponseHeaders struct {
+	ContentDisposition string
+}
+
 type DownloadTask200ApplicationoctetStreamResponse struct {
 	Body          io.Reader
+	Headers       DownloadTask200ResponseHeaders
 	ContentLength int64
 }
 
@@ -3191,6 +3239,7 @@ func (response DownloadTask200ApplicationoctetStreamResponse) VisitDownloadTaskR
 	if response.ContentLength != 0 {
 		w.Header().Set("Content-Length", fmt.Sprint(response.ContentLength))
 	}
+	w.Header().Set("Content-Disposition", fmt.Sprint(response.Headers.ContentDisposition))
 	w.WriteHeader(200)
 
 	if closer, ok := response.Body.(io.ReadCloser); ok {
@@ -3270,8 +3319,13 @@ type DownloadRecoveryKitResponseObject interface {
 	VisitDownloadRecoveryKitResponse(w http.ResponseWriter) error
 }
 
+type DownloadRecoveryKit200ResponseHeaders struct {
+	ContentDisposition string
+}
+
 type DownloadRecoveryKit200TextxShellscriptResponse struct {
 	Body          io.Reader
+	Headers       DownloadRecoveryKit200ResponseHeaders
 	ContentLength int64
 }
 
@@ -3280,6 +3334,7 @@ func (response DownloadRecoveryKit200TextxShellscriptResponse) VisitDownloadReco
 	if response.ContentLength != 0 {
 		w.Header().Set("Content-Length", fmt.Sprint(response.ContentLength))
 	}
+	w.Header().Set("Content-Disposition", fmt.Sprint(response.Headers.ContentDisposition))
 	w.WriteHeader(200)
 
 	if closer, ok := response.Body.(io.ReadCloser); ok {
@@ -3454,6 +3509,50 @@ func (response DeleteWebhook500JSONResponse) VisitDeleteWebhookResponse(w http.R
 	return json.NewEncoder(w).Encode(response)
 }
 
+type TestWebhookByIdRequestObject struct {
+	Id int64 `json:"id"`
+}
+
+type TestWebhookByIdResponseObject interface {
+	VisitTestWebhookByIdResponse(w http.ResponseWriter) error
+}
+
+type TestWebhookById200JSONResponse WebhookTestResult
+
+func (response TestWebhookById200JSONResponse) VisitTestWebhookByIdResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type TestWebhookById404JSONResponse Error
+
+func (response TestWebhookById404JSONResponse) VisitTestWebhookByIdResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type TestWebhookById422JSONResponse WebhookTestResult
+
+func (response TestWebhookById422JSONResponse) VisitTestWebhookByIdResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(422)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type TestWebhookById500JSONResponse struct{ InternalJSONResponse }
+
+func (response TestWebhookById500JSONResponse) VisitTestWebhookByIdResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
 // StrictServerInterface represents all server handlers.
 type StrictServerInterface interface {
 	// Set the age recipient (public key) used to encrypt backups.
@@ -3561,6 +3660,9 @@ type StrictServerInterface interface {
 	// Soft-delete a webhook target.
 	// (DELETE /webhooks/{id})
 	DeleteWebhook(ctx context.Context, request DeleteWebhookRequestObject) (DeleteWebhookResponseObject, error)
+	// Synchronously deliver a test event to a saved webhook by id.
+	// (POST /webhooks/{id}/test)
+	TestWebhookById(ctx context.Context, request TestWebhookByIdRequestObject) (TestWebhookByIdResponseObject, error)
 }
 
 type StrictHandlerFunc = strictnethttp.StrictHTTPHandlerFunc
@@ -4522,6 +4624,32 @@ func (sh *strictHandler) DeleteWebhook(w http.ResponseWriter, r *http.Request, i
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(DeleteWebhookResponseObject); ok {
 		if err := validResponse.VisitDeleteWebhookResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// TestWebhookById operation middleware
+func (sh *strictHandler) TestWebhookById(w http.ResponseWriter, r *http.Request, id int64) {
+	var request TestWebhookByIdRequestObject
+
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.TestWebhookById(ctx, request.(TestWebhookByIdRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "TestWebhookById")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(TestWebhookByIdResponseObject); ok {
+		if err := validResponse.VisitTestWebhookByIdResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

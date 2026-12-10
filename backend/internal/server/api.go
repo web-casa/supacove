@@ -90,7 +90,7 @@ func (a *apiService) PostAuthBootstrap(ctx context.Context, request api.PostAuth
 	}
 
 	if jar := jarFrom(ctx); jar != nil {
-		for _, c := range a.srv.newSessionCookies(sessionRaw, auth.SessionTTL()) {
+		for _, c := range a.srv.newSessionCookies(sessionRaw, a.srv.sessionTTL()) {
 			jar.SetCookie(c)
 		}
 	}
@@ -113,7 +113,8 @@ func (a *apiService) PostAuthLogin(ctx context.Context, request api.PostAuthLogi
 
 	// Rate limiting already happened in the guard before decoding; issue the
 	// session through the generation-checked store method (review P1-03).
-	user, sessionRaw, err := a.srv.auth.IssueSession(ctx, body.Username, body.Password, auth.SessionTTL())
+	ttl := a.srv.sessionTTL()
+	user, sessionRaw, err := a.srv.auth.IssueSession(ctx, body.Username, body.Password, ttl)
 	switch {
 	case errors.Is(err, auth.ErrBadCredentials):
 		// Deliberately vague: no username oracle. Failures are debited by the
@@ -132,7 +133,7 @@ func (a *apiService) PostAuthLogin(ctx context.Context, request api.PostAuthLogi
 		a.srv.log.Error("login: cookie jar missing")
 		return api.PostAuthLogin500JSONResponse{InternalJSONResponse: api.InternalJSONResponse(api.Error(errJSON("internal", i18n.T(ctx, "login failed", "登录失败"))))}, nil
 	}
-	for _, c := range a.srv.newSessionCookies(sessionRaw, auth.SessionTTL()) {
+	for _, c := range a.srv.newSessionCookies(sessionRaw, ttl) {
 		jar.SetCookie(c)
 	}
 	return api.PostAuthLogin200JSONResponse(api.User{Id: user.ID, Username: user.Username, CreatedAt: user.CreatedAt}), nil
@@ -161,7 +162,23 @@ func (a *apiService) GetAuthMe(ctx context.Context, _ api.GetAuthMeRequestObject
 	if user == nil {
 		return api.GetAuthMe401JSONResponse{Code: "unauthenticated", Message: i18n.T(ctx, "login required", "需要登录")}, nil
 	}
+	// Smoothly upgrade legacy (v1) CSRF cookies to HKDF-derived v2 tokens on
+	// the first authenticated /me check so active sessions never hit 403.
+	if raw := sessionRawFrom(ctx); raw != "" {
+		if jar := jarFrom(ctx); jar != nil {
+			jar.SetCookie(a.srv.csrfCookie(raw, a.srv.sessionTTL()))
+		}
+	}
 	return api.GetAuthMe200JSONResponse(api.User{Id: user.ID, Username: user.Username, CreatedAt: user.CreatedAt}), nil
+}
+
+// internalBody returns the standardized contract Error body for HTTP 500
+// responses so no handler ever serializes an empty {"code":"","message":""}.
+func internalBody(ctx context.Context) api.InternalJSONResponse {
+	return api.InternalJSONResponse{
+		Code:    "internal",
+		Message: i18n.T(ctx, "internal server error", "服务器内部错误"),
+	}
 }
 
 // context helpers for values the guard middleware resolves from the raw request

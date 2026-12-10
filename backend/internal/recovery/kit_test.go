@@ -110,6 +110,9 @@ type hopt struct {
 	noShaTool     bool   // omit the sha256sum stub entirely
 	tableCount    int64  // expected tables embedded in the kit (with tableCountSet)
 	tableCountSet bool   // distinguishes "expect 0" from "no expectation"
+	recipient     string // optional recipient passed to KitInput (tests PQ/classic/unknown)
+	ageVersion    string // stdout of `age --version` stub (default "v1.4.0")
+	ageVerExit    string // exit code of `age --version` stub (default "0")
 }
 
 func (o hopt) or(def, v string) string {
@@ -151,6 +154,10 @@ func newHarness(t *testing.T, o hopt) (*harness, string) {
 	logLine := fmt.Sprintf(`printf 'TOOL:%%s ARGV:[%%s]\n' "${0##*/}" "$*" >> '%s'`, h.logPath)
 	stub("age", `#!/bin/sh
 `+logLine+`
+if [ "${1:-}" = "--version" ]; then
+  echo '`+o.or("v1.4.0", o.ageVersion)+`'
+  exit `+o.or("0", o.ageVerExit)+`
+fi
 out=""
 prev=""
 for a in "$@"; do
@@ -192,7 +199,9 @@ d="${tpl%??????}.harness"
 mkdir "$d" 2>/dev/null || true
 echo "$d"
 `)
-	script := GenerateRestoreScriptWithTables(testKit(), o.tableCountOrUnknown())
+	in := testKit()
+	in.Recipient = o.recipient
+	script := GenerateRestoreScriptWithTables(in, o.tableCountOrUnknown())
 	scriptPath := filepath.Join(h.dir, "restore.sh")
 	if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
@@ -433,4 +442,81 @@ func TestGenuineZeroTableExpectation(t *testing.T) {
 	h2, binDir2 := newHarness(t, hopt{tableCount: 0, tableCountSet: true, psqlNext: "3"})
 	mustFail(t, h2.run(t, binDir2, []string{testEnv}, testTarget, testEnc),
 		"zero-table mismatch")
+}
+
+// TestPQVersionGate verifies that post-quantum hybrid kits emit a pure-POSIX,
+// single-line age >= 1.3.0 version gate that rejects < 1.3.0 and 1.3.0
+// prereleases with exit 3, accepts stable >= 1.3.0, and warns-and-proceeds on
+// unparseable version output (e.g. "(devel)"), while classic and unknown kits
+// carry honest header annotations without blocking age 1.2.1.
+func TestPQVersionGate(t *testing.T) {
+	const pqRecipient = "age1pq1dummyhybridrecipient"
+	const classicRecipient = "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"
+
+	pqKit := testKit()
+	pqKit.Recipient = pqRecipient
+	pqScript := GenerateRestoreScript(pqKit)
+	if strings.Contains(pqScript, "\\\n") {
+		t.Fatal("PQ script must not contain backslash line continuations")
+	}
+	if !strings.Contains(pqScript, "ML-KEM-768 + X25519") {
+		t.Fatal("PQ script header missing algorithm annotation")
+	}
+	if out, err := exec.Command("bash", "-n", "-c", pqScript).CombinedOutput(); err != nil {
+		t.Fatalf("PQ script syntax invalid: %v: %s", err, out)
+	}
+
+	clKit := testKit()
+	clKit.Recipient = classicRecipient
+	clScript := GenerateRestoreScript(clKit)
+	if !strings.Contains(clScript, "X25519 (classic") || strings.Contains(clScript, "AGE_TOO_OLD") {
+		t.Fatal("classic kit should annotate classic X25519 without PQ version gate")
+	}
+
+	unkScript := GenerateRestoreScript(testKit())
+	if !strings.Contains(unkScript, "Encryption:  unknown") || strings.Contains(unkScript, "AGE_TOO_OLD") {
+		t.Fatal("unknown recipient kit should annotate unknown honestly without claiming classic")
+	}
+
+	cases := []struct {
+		name       string
+		recipient  string
+		ageVersion string
+		ageVerExit string
+		wantCode   int
+	}{
+		{"pq-old-1.2.1-refused", pqRecipient, "v1.2.1", "0", 3},
+		{"pq-old-0.9.0-refused", pqRecipient, "0.9.0", "0", 3},
+		{"pq-prerelease-1.3.0-rc1-refused", pqRecipient, "v1.3.0-rc.1", "0", 3},
+		{"pq-distro-prefix-old-refused", pqRecipient, "age v1.2.1 (debian)", "0", 3},
+		{"pq-stable-1.3.0-ok", pqRecipient, "v1.3.0", "0", 0},
+		{"pq-stable-1.4.0-ok", pqRecipient, "1.4.0", "0", 0},
+		{"pq-future-2.0.0-ok", pqRecipient, "v2.0.0", "0", 0},
+		{"pq-devel-warn-proceed", pqRecipient, "(devel)", "0", 0},
+		{"pq-version-nonzero-warn-proceed", pqRecipient, "", "1", 0},
+		{"classic-1.2.1-ok", classicRecipient, "v1.2.1", "0", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h, binDir := newHarness(t, hopt{
+				recipient:  tc.recipient,
+				ageVersion: tc.ageVersion,
+				ageVerExit: tc.ageVerExit,
+			})
+			err := h.run(t, binDir, []string{testEnv}, testTarget, testEnc)
+			if tc.wantCode == 0 {
+				if err != nil {
+					t.Fatalf("expected success, got: %v", err)
+				}
+				return
+			}
+			var ee *exec.ExitError
+			if !errors.As(err, &ee) || ee.ExitCode() != tc.wantCode {
+				t.Fatalf("expected exit %d, got err=%v", tc.wantCode, err)
+			}
+			if strings.Contains(h.argvLog(t), "TOOL:pg_restore") {
+				t.Fatal("pg_restore must not run when age version gate refuses")
+			}
+		})
+	}
 }

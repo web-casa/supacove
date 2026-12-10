@@ -19,6 +19,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -49,10 +50,8 @@ func main() {
 	// a hostile/foreign environment (PGOPTIONS, PGSERVICE, PGSSLROOTCERT…)
 	// must never alter backup semantics (round-1 review P1-08).
 	for _, kv := range os.Environ() {
-		for _, name := range strings.SplitN(kv, "=", 2) {
-			if strings.HasPrefix(name, "PG") {
-				_ = os.Unsetenv(name)
-			}
+		if name, _, ok := strings.Cut(kv, "="); ok && strings.HasPrefix(name, "PG") {
+			_ = os.Unsetenv(name)
 		}
 	}
 
@@ -76,14 +75,14 @@ func main() {
 		err = runHealthcheck()
 	case "age":
 		if len(os.Args) < 3 {
-			err = errors.New("usage: supacove age [init|show|verify --identity-file <path>]")
+			err = errors.New("usage: supacove age [init [--classic]|show|verify --identity-file <path>]")
 			break
 		}
 		err = runAge(os.Args[2], os.Args[3:])
 	case "version":
 		fmt.Printf("supacove %s (commit %s, built %s)\n", version, commit, buildDate)
 	case "help", "-h", "--help":
-		fmt.Print("usage: supacove [serve|bootstrap|reset-password <username>|healthcheck|version]\n")
+		fmt.Print("usage: supacove [serve|bootstrap|reset-password <username>|age <init|show|verify>|healthcheck|version]\n")
 	default:
 		err = fmt.Errorf("unknown command %q", cmd)
 	}
@@ -179,13 +178,13 @@ func fatal(log *slog.Logger, err error) {
 // detectPGBin finds a PostgreSQL SERVER installation (initdb/pg_ctl), most
 // recent major first, across the standard Debian/PGDG locations.
 func detectPGBin() (string, error) {
-	for major := 18; major >= 14; major-- {
+	for major := 19; major >= 14; major-- {
 		dir := fmt.Sprintf("/usr/lib/postgresql/%d/bin", major)
 		if st, err := os.Stat(filepath.Join(dir, "initdb")); err == nil && !st.IsDir() {
 			return dir, nil
 		}
 	}
-	return "", errors.New("searched /usr/lib/postgresql/{18..14}/bin")
+	return "", errors.New("searched /usr/lib/postgresql/{19..14}/bin")
 }
 
 func runServe() error {
@@ -240,10 +239,22 @@ func runServe() error {
 	runner.SetJobTimeout(cfg.JobTimeout)
 	runner.SetFailedArtifactTTL(time.Duration(cfg.FailedArtifactTTLHours) * time.Hour)
 	runner.SetStatsRecorder(stats.New(store.DB))
+	// Encrypt any legacy plaintext webhook/heartbeat URLs in place. Failure
+	// does not block startup (legacy plaintext remains readable via
+	// DecryptSecretString), but is surfaced loudly so operators can resolve it.
+	if migrated, merr := jobs.EncryptLegacyURLs(ctx, store.DB, key); merr != nil {
+		log.Error("legacy webhook/heartbeat URL encryption migration failed", "err", merr)
+	} else if migrated > 0 {
+		log.Info("encrypted legacy webhook/heartbeat URLs at rest", "count", migrated)
+	}
+
 	// SB_HEARTBEAT_URL is the FALLBACK heartbeat for databases without
 	// their own config (Phase 7: per-database dead-man switches take
 	// precedence; set via PUT /api/databases/{id}/schedule).
-	if hb := os.Getenv("SB_HEARTBEAT_URL"); hb != "" {
+	if hb := strings.TrimSpace(os.Getenv("SB_HEARTBEAT_URL")); hb != "" {
+		if err := server.ValidateWebhookURL(hb); err != nil {
+			return fmt.Errorf("invalid SB_HEARTBEAT_URL: %w", err)
+		}
 		runner.SetHeartbeatURL(hb)
 		log.Info("fallback heartbeat configured", "enabled", true) // URL content stays out of logs (round-4 P1-04 remainder)
 	}
@@ -282,8 +293,9 @@ func runServe() error {
 		} else {
 			runner.SetVerifier(ver)
 			runner.SetVerifyIdentity(strings.TrimSpace(string(identityRaw)))
+			runner.SetVerifyTimeout(cfg.VerifyTimeout)
 			log.Info("restore verification ENABLED (ADR-004: same-UID embedded PostgreSQL; NOT a sandbox)",
-				"pg_bin", pgBin)
+				"pg_bin", pgBin, "timeout", cfg.VerifyTimeout.String())
 		}
 	} else {
 		log.Info("restore verification disabled (set SB_VERIFY_ENABLED=1 with SB_VERIFY_IDENTITY_FILE to enable; see ADR-004)")
@@ -316,6 +328,7 @@ func runServe() error {
 
 	// Phase 7: transactional notification outbox with bounded retries.
 	notifier := outbox.New(store.DB, log, 10*time.Second)
+	notifier.SetEncryptionKey(key)
 	notifier.Start(ctx)
 	defer notifier.Stop()
 	if pending, _, nerr := outbox.Counts(ctx, store.DB); nerr == nil && pending > 0 {
@@ -326,25 +339,39 @@ func runServe() error {
 		Addr:              cfg.Addr,
 		Handler:           srv.Router(),
 		ReadHeaderTimeout: 10 * time.Second,
-		// ReadTimeout bounds the whole body read for control-plane JSON;
-		// streaming backup endpoints (later phases) get per-request deadlines.
+		// ReadTimeout & WriteTimeout bound ordinary control-plane JSON calls;
+		// streaming downloads and slow operational sync endpoints clear the
+		// per-request write deadline via Server.longDeadlineForSlowPaths.
 		ReadTimeout:    30 * time.Second,
+		WriteTimeout:   30 * time.Second,
 		IdleTimeout:    120 * time.Second,
 		MaxHeaderBytes: 1 << 20,
 	}
 
-	// Hourly purge of expired sessions and bootstrap tokens.
+	// Hourly purge of expired sessions and bootstrap tokens; uses its own
+	// cancellable child context so a ListenAndServe startup error cancels it
+	// BEFORE bgWG.Wait() (avoiding a LIFO-defer deadlock with signal stop()).
+	purgeCtx, cancelPurge := context.WithCancel(ctx)
+	var bgWG sync.WaitGroup
+	bgWG.Add(1)
+	defer func() {
+		cancelPurge()
+		bgWG.Wait()
+	}()
 	go func() {
+		defer bgWG.Done()
 		t := time.NewTicker(time.Hour)
 		defer t.Stop()
 		for {
 			select {
-			case <-ctx.Done():
+			case <-purgeCtx.Done():
 				return
 			case <-t.C:
-				if err := authStore.PurgeExpired(context.Background()); err != nil {
+				callCtx, cancel := context.WithTimeout(purgeCtx, 10*time.Second)
+				if err := authStore.PurgeExpired(callCtx); err != nil && purgeCtx.Err() == nil {
 					log.Error("purge expired", "err", err)
 				}
+				cancel()
 			}
 		}
 	}()
@@ -427,32 +454,49 @@ func runAge(action string, args []string) error {
 
 	switch action {
 	case "init":
-		store, err := db.OpenForCLI(cfg.DataDir)
+		classic := false
+		for _, arg := range args {
+			switch arg {
+			case "--classic":
+				classic = true
+			default:
+				return fmt.Errorf("unknown flag %q (usage: supacove age init [--classic])", arg)
+			}
+		}
+		store, err := openStoreCLIWithSchema(cfg, log)
 		if err != nil {
 			return err
 		}
 		defer store.Close()
-		ctx := context.Background()
-		if err := store.EnsureFreshSchemaForCLI(ctx); err != nil {
-			return err
-		}
 		var existing string
-		_ = store.DB.QueryRow(`SELECT value FROM settings WHERE key = 'age_recipient'`).Scan(&existing)
+		if err := store.DB.QueryRow(`SELECT value FROM settings WHERE key = 'age_recipient'`).Scan(&existing); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("check existing age recipient: %w", err)
+		}
 		if existing != "" {
 			return fmt.Errorf("age recipient already configured (key id %s); rotating requires a deliberate decision", agekey.Fingerprint(existing))
 		}
-		identity, recipient, err := agekey.Generate()
+		var identity, recipient string
+		if classic {
+			identity, recipient, err = agekey.GenerateClassic()
+		} else {
+			identity, recipient, err = agekey.Generate()
+		}
 		if err != nil {
 			return err
 		}
-		// stdout carries EXACTLY a standard age identity file (comment lines
-		// + key line) so `supacove age init > identity.txt` can be fed back
-		// to `age verify` and the official age tool; all guidance goes to
-		// stderr (round-1 review P2-06).
-		if _, err := fmt.Fprintf(os.Stdout, "# generated by supacove — save OFFLINE; losing it makes backups unreadable\n%s\n", identity); err != nil {
+		algNote := "ML-KEM-768 + X25519 (post-quantum hybrid; offline restore requires age >= 1.3.0)"
+		if classic {
+			algNote = "X25519 (classic; offline restore works with age >= 1.0)"
+		}
+		// Keep fail-safe ordering: deliver the private key to stdout BEFORE
+		// committing the recipient so a broken pipe never configures a key
+		// whose private half the operator never received.
+		if _, err := fmt.Fprintf(os.Stdout, "# generated by supacove (%s) — save OFFLINE; losing it makes backups unreadable\n%s\n", algNote, identity); err != nil {
 			return fmt.Errorf("could not write the identity to stdout; NOTHING has been configured, retry: %w", err)
 		}
 		if _, err := fmt.Fprintf(os.Stderr, `age keypair generated.
+
+Algorithm: %s
 
 The file you just captured (stdout) is the ONLY way to decrypt every
 backup created from now on. Save it offline NOW. It is NOT stored by
@@ -462,17 +506,27 @@ supacove and will never be shown again. Verify it with:
 
 Recipient (public, stored in supacove): %s
 Key ID: %s
-`, recipient, agekey.Fingerprint(recipient)); err != nil {
-			// The identity was delivered; stderr guidance failing is not fatal,
-			// but the user must know configuration succeeded regardless.
+`, algNote, recipient, agekey.Fingerprint(recipient)); err != nil {
 			fmt.Fprintln(os.Stderr, "(stderr write failed)")
 		}
-		if _, err := store.DB.Exec(
+		tx, err := store.DB.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		var raced string
+		if err := tx.QueryRow(`SELECT value FROM settings WHERE key = 'age_recipient'`).Scan(&raced); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if raced != "" {
+			return fmt.Errorf("age recipient was configured concurrently (key id %s); discard the identity just printed", agekey.Fingerprint(raced))
+		}
+		if _, err := tx.Exec(
 			`INSERT INTO settings (key, value) VALUES ('age_recipient', ?), ('age_key_id', ?)`,
 			recipient, agekey.Fingerprint(recipient)); err != nil {
 			return err
 		}
-		return nil
+		return tx.Commit()
 
 	case "show":
 		store, err := db.OpenForCLI(cfg.DataDir)
@@ -489,7 +543,14 @@ Key ID: %s
 			return err
 		}
 		_ = store.DB.QueryRow(`SELECT value FROM settings WHERE key = 'age_key_id'`).Scan(&keyID)
-		fmt.Printf("recipient: %s\nkey id:    %s\n", recipient, keyID)
+		algDesc := agekey.Algorithm(recipient)
+		switch algDesc {
+		case agekey.AlgorithmHybrid:
+			algDesc = "mlkem768x25519 (post-quantum hybrid; requires age >= 1.3.0)"
+		case agekey.AlgorithmClassic:
+			algDesc = "x25519 (classic)"
+		}
+		fmt.Printf("recipient: %s\nkey id:    %s\nalgorithm: %s\n", recipient, keyID, algDesc)
 		return nil
 
 	case "verify":
@@ -527,9 +588,7 @@ Key ID: %s
 		if dec.String() != canary {
 			return errors.New("round-trip mismatch after decryption")
 		}
-		id, _ := agekey.ParseIdentity(string(raw))
 		fmt.Printf("OK: identity matches recipient %s (key id %s)\n", recipient, agekey.Fingerprint(recipient))
-		_ = id
 		return nil
 
 	default:
@@ -548,10 +607,13 @@ func runHealthcheck() error {
 	if err != nil {
 		return fmt.Errorf("invalid SB_ADDR %q: %w", cfg.Addr, err)
 	}
-	if host == "" {
+	switch host {
+	case "", "0.0.0.0":
 		host = "127.0.0.1"
+	case "::":
+		host = "::1"
 	}
-	url := fmt.Sprintf("http://%s:%s/api/healthz", host, port)
+	url := fmt.Sprintf("http://%s/api/healthz", net.JoinHostPort(host, port))
 	client := &http.Client{Timeout: 3 * time.Second}
 	resp, err := client.Get(url)
 	if err != nil {

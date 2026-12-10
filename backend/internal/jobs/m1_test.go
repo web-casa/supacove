@@ -60,10 +60,17 @@ func requireDocker(t *testing.T) {
 func startTestPostgres(t *testing.T) string {
 	t.Helper()
 	pgOnce.Do(func() {
+		img := os.Getenv("SB_TEST_PG_IMAGE")
+		if img == "" {
+			// Default to PG 17 so host/CI PG 17–18 servers and pg_dump clients
+			// always remain forward-compatible without floating minor-version
+			// drift (e.g. PG 18.7 dump features vs PG 18.4 embedded verifier).
+			img = "postgres:17-alpine"
+		}
 		name := fmt.Sprintf("sb-test-pg-%d", time.Now().UnixNano()%1e9)
 		cmd := exec.Command("docker", "run", "-d", "--name", name,
 			"-e", "POSTGRES_PASSWORD="+testPW, "-e", "POSTGRES_DB=appdb",
-			"-p", "127.0.0.1::5432", "postgres:18-alpine")
+			"-p", "127.0.0.1::5432", img)
 		out, err := cmd.Output()
 		if err != nil {
 			pgAddr = ""

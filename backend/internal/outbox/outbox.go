@@ -24,11 +24,15 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sort"
+	"strconv"
 	"strings"
-	"syscall"
+	"sync"
 	"time"
 
+	"github.com/web-casa/supacove/backend/internal/crypto"
 	"github.com/web-casa/supacove/backend/internal/netguard"
+	"github.com/web-casa/supacove/backend/internal/redact"
 )
 
 // Event types (also the webhook subscription keys in webhooks.events).
@@ -110,10 +114,11 @@ func Backoff(attempts int) time.Duration {
 
 // WebhookTarget is one delivery destination. Events is the subscription CSV.
 type WebhookTarget struct {
-	ID     int64
-	Name   string
-	URL    string
-	Events string
+	ID         int64
+	Name       string
+	URL        string
+	Events     string
+	decryptErr error
 }
 
 // Notifier delivers outbox entries to the configured webhooks.
@@ -122,11 +127,21 @@ type Notifier struct {
 	log      *slog.Logger
 	interval time.Duration
 	client   *http.Client
+	key      []byte // optional master key for decrypting enc:v1: webhook URLs
 	// backoff computes the delay after attempt n (n starts at 1). A field so
 	// tests can accelerate the schedule; production uses Backoff.
-	backoff func(attempts int) time.Duration
-	stopCh  chan struct{}
-	done    chan struct{}
+	backoff  func(attempts int) time.Duration
+	mu       sync.Mutex
+	started  bool
+	stopOnce sync.Once
+	stopCh   chan struct{}
+	done     chan struct{}
+}
+
+// SetEncryptionKey configures the master key used to decrypt stored enc:v1:
+// webhook URLs at delivery time.
+func (n *Notifier) SetEncryptionKey(key []byte) {
+	n.key = key
 }
 
 // New creates a Notifier. The HTTP client denies link-local destinations
@@ -145,32 +160,27 @@ func New(store *sql.DB, log *slog.Logger, interval time.Duration) *Notifier {
 	}
 }
 
-// DeliveryClient returns the shared webhook HTTP client: bounded timeout
-// and a dial-time control that refuses link-local destinations (cloud
-// metadata endpoints) no matter what a DNS name resolves to.
+// DeliveryClient returns the shared webhook HTTP client: bounded timeout,
+// no redirects (prevents forwarding alert payloads or downgrading POST to
+// GET), and a dial-time control that refuses link-local and cloud metadata
+// destinations fail-closed without secondary DNS lookups.
 func DeliveryClient(timeout time.Duration) *http.Client {
 	return &http.Client{
 		Timeout: timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
 		Transport: &http.Transport{
 			DialContext: (&net.Dialer{
-				Timeout: 5 * time.Second,
-				Control: func(network, address string, _ syscall.RawConn) error {
-					host, _, err := net.SplitHostPort(address)
-					if err != nil {
-						return err
-					}
-					ips, err := net.LookupIP(host)
-					if err != nil {
-						return err
-					}
-					for _, ip := range ips {
-						if err := netguard.Check(ip); err != nil {
-							return fmt.Errorf("%w for webhooks", err)
-						}
-					}
-					return nil
-				},
+				Timeout:   5 * time.Second,
+				KeepAlive: 30 * time.Second,
+				Control:   netguard.DialControl,
 			}).DialContext,
+			TLSHandshakeTimeout:   5 * time.Second,
+			ResponseHeaderTimeout: timeout,
+			IdleConnTimeout:       60 * time.Second,
+			MaxIdleConns:          16,
+			MaxIdleConnsPerHost:   8,
 		},
 	}
 }
@@ -179,6 +189,14 @@ func DeliveryClient(timeout time.Duration) *http.Client {
 // entries stuck in 'delivering' from a previous process go back to
 // 'pending' so they are re-delivered (at-least-once).
 func (n *Notifier) Start(ctx context.Context) {
+	n.mu.Lock()
+	if n.started {
+		n.mu.Unlock()
+		return
+	}
+	n.started = true
+	n.mu.Unlock()
+
 	n.recoverStuck(ctx)
 	go func() {
 		defer close(n.done)
@@ -202,10 +220,18 @@ func (n *Notifier) Start(ctx context.Context) {
 	}()
 }
 
-// Stop terminates the loop and waits for the current pass to finish.
+// Stop terminates the loop and waits for the current pass to finish. Safe to
+// call multiple times or when Start was never called.
 func (n *Notifier) Stop() {
-	close(n.stopCh)
-	<-n.done
+	n.mu.Lock()
+	wasStarted := n.started
+	n.mu.Unlock()
+	n.stopOnce.Do(func() {
+		close(n.stopCh)
+	})
+	if wasStarted {
+		<-n.done
+	}
 }
 
 // recoverStuck resets 'delivering' rows to 'pending' (crash convergence).
@@ -243,11 +269,12 @@ func (n *Notifier) deliverDue(ctx context.Context) {
 
 // entry is one claimed outbox row.
 type entry struct {
-	id        int64
-	eventID   string
-	eventType string
-	payload   []byte
-	attempts  int
+	id               int64
+	eventID          string
+	eventType        string
+	payload          []byte
+	attempts         int
+	deliveredTargets string
 }
 
 func (n *Notifier) claimOne(ctx context.Context) (*entry, error) {
@@ -264,10 +291,10 @@ func (n *Notifier) claimOne(ctx context.Context) (*entry, error) {
 			WHERE state = 'pending' AND next_attempt_at <= strftime('%s','now')
 			ORDER BY id LIMIT 1
 		)
-		RETURNING id, event_id, event_type, payload, attempts`, int64(deliveryLease.Seconds()))
+		RETURNING id, event_id, event_type, payload, attempts, COALESCE(delivered_targets,'')`, int64(deliveryLease.Seconds()))
 	e := &entry{}
 	var payload string
-	if err := row.Scan(&e.id, &e.eventID, &e.eventType, &payload, &e.attempts); err != nil {
+	if err := row.Scan(&e.id, &e.eventID, &e.eventType, &payload, &e.attempts, &e.deliveredTargets); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil
 		}
@@ -280,33 +307,106 @@ func (n *Notifier) claimOne(ctx context.Context) (*entry, error) {
 	return e, nil
 }
 
-// deliver posts the entry to every webhook subscribed to its event type.
-// Zero targets = instant success (the event is recorded, delivery is moot).
+// deliver posts the entry to every webhook subscribed to its event type that
+// has not already succeeded on a previous attempt. Targets run with bounded
+// concurrency (max 4) so one slow receiver does not head-of-line block healthy
+// receivers, and partial-success target IDs are persisted atomically with the
+// retry update so healthy receivers are not spammed on retries.
 func (n *Notifier) deliver(ctx context.Context, e *entry) {
 	targets, err := n.targets(ctx, e.eventType)
 	if err != nil {
 		n.log.Error("outbox target query failed", "err", err)
-		n.fail(ctx, e, "target query failed")
+		n.fail(ctx, e, "target query failed", e.deliveredTargets)
 		return
 	}
 	if len(targets) == 0 {
 		n.succeed(ctx, e)
 		return
 	}
-	var failures []string
+	alreadyDone := parseTargetSet(e.deliveredTargets)
+	pendingTargets := make([]WebhookTarget, 0, len(targets))
 	for _, t := range targets {
-		if err := n.post(ctx, t, e.eventType, e.eventID, string(e.payload)); err != nil {
+		if !alreadyDone[t.ID] {
+			pendingTargets = append(pendingTargets, t)
+		}
+	}
+	if len(pendingTargets) == 0 {
+		n.succeed(ctx, e)
+		return
+	}
+
+	type targetOutcome struct {
+		id   int64
+		name string
+		err  error
+	}
+	const maxParallel = 4
+	sem := make(chan struct{}, maxParallel)
+	outcomes := make([]targetOutcome, len(pendingTargets))
+	var wg sync.WaitGroup
+	for i, t := range pendingTargets {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(idx int, tgt WebhookTarget) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if tgt.decryptErr != nil {
+				outcomes[idx] = targetOutcome{id: tgt.ID, name: tgt.Name, err: tgt.decryptErr}
+				return
+			}
+			err := n.post(ctx, tgt, e.eventType, e.eventID, string(e.payload))
+			outcomes[idx] = targetOutcome{id: tgt.ID, name: tgt.Name, err: err}
+		}(i, t)
+	}
+	wg.Wait()
+
+	sort.Slice(outcomes, func(i, j int) bool { return outcomes[i].id < outcomes[j].id })
+	var failures []string
+	for _, o := range outcomes {
+		if o.err != nil {
 			// Never log the URL (bearer credential); name + category only.
-			n.log.Error("webhook delivery failed", "name", t.Name,
-				"event", e.eventType, "err_type", fmt.Sprintf("%T", err))
-			failures = append(failures, t.Name+": "+errCategory(err))
+			n.log.Error("webhook delivery failed", "name", o.name,
+				"event", e.eventType, "err_type", fmt.Sprintf("%T", o.err))
+			failures = append(failures, o.name+": "+errCategory(o.err))
+		} else {
+			alreadyDone[o.id] = true
 		}
 	}
 	if len(failures) > 0 {
-		n.fail(ctx, e, strings.Join(failures, "; "))
+		n.fail(ctx, e, strings.Join(failures, "; "), formatTargetSet(alreadyDone))
 		return
 	}
 	n.succeed(ctx, e)
+}
+
+func parseTargetSet(csv string) map[int64]bool {
+	set := make(map[int64]bool)
+	for tok := range strings.SplitSeq(csv, ",") {
+		tok = strings.TrimSpace(tok)
+		if tok == "" {
+			continue
+		}
+		if id, err := strconv.ParseInt(tok, 10, 64); err == nil && id > 0 {
+			set[id] = true
+		}
+	}
+	return set
+}
+
+func formatTargetSet(set map[int64]bool) string {
+	if len(set) == 0 {
+		return ""
+	}
+	ids := make([]int64, 0, len(set))
+	for id := range set {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	parts := make([]string, len(ids))
+	for i, id := range ids {
+		parts[i] = strconv.FormatInt(id, 10)
+	}
+	return strings.Join(parts, ",")
 }
 
 // post sends one delivery carrying the event type and the STABLE event id
@@ -344,34 +444,36 @@ func (n *Notifier) post(ctx context.Context, t WebhookTarget, eventType, eventID
 }
 
 func (n *Notifier) succeed(ctx context.Context, e *entry) {
-	execRetry(ctx, n.store, `
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	execRetry(writeCtx, n.store, `
 		UPDATE notification_outbox SET state = 'delivered',
-		       delivered_at = strftime('%s','now'), last_error = ''
+		       delivered_at = strftime('%s','now'), last_error = '', delivered_targets = ''
 		WHERE id = ? AND state = 'delivering'`, []any{e.id},
 		func(err error) { n.log.Error("outbox delivered-state write failed", "id", e.id, "err", err) })
 }
 
-// fail schedules the retry with backoff, or kills the entry after the cap.
-func (n *Notifier) fail(ctx context.Context, e *entry, errMsg string) {
+// fail schedules the retry with backoff, or kills the entry after the cap,
+// atomically persisting the set of target IDs that already succeeded.
+func (n *Notifier) fail(ctx context.Context, e *entry, errMsg, deliveredTargets string) {
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
 	attempts := e.attempts + 1
-	truncated := errMsg
-	if len(truncated) > 300 {
-		truncated = truncated[:300]
-	}
+	truncated := redact.TruncateRunes(errMsg, 300)
 	if attempts >= MaxAttempts {
-		execRetry(ctx, n.store, `
-			UPDATE notification_outbox SET state = 'dead', attempts = ?, last_error = ?
-			WHERE id = ? AND state = 'delivering'`, []any{attempts, truncated, e.id},
+		execRetry(writeCtx, n.store, `
+			UPDATE notification_outbox SET state = 'dead', attempts = ?, last_error = ?, delivered_targets = ?
+			WHERE id = ? AND state = 'delivering'`, []any{attempts, truncated, deliveredTargets, e.id},
 			func(err error) { n.log.Error("outbox dead-state write failed", "id", e.id, "err", err) })
 		n.log.Error("notification went DEAD after retries", "event", e.eventType,
 			"attempts", attempts, "err", truncated)
 		return
 	}
 	next := time.Now().Add(n.backoff(attempts))
-	execRetry(ctx, n.store, `
+	execRetry(writeCtx, n.store, `
 		UPDATE notification_outbox SET state = 'pending', attempts = ?,
-		       next_attempt_at = ?, last_error = ?
-		WHERE id = ? AND state = 'delivering'`, []any{attempts, next.Unix(), truncated, e.id},
+		       next_attempt_at = ?, last_error = ?, delivered_targets = ?
+		WHERE id = ? AND state = 'delivering'`, []any{attempts, next.Unix(), truncated, deliveredTargets, e.id},
 		func(err error) { n.log.Error("outbox retry-state write failed", "id", e.id, "err", err) })
 }
 
@@ -424,11 +526,20 @@ func (n *Notifier) targets(ctx context.Context, eventType string) ([]WebhookTarg
 	var out []WebhookTarget
 	for rows.Next() {
 		var t WebhookTarget
-		if err := rows.Scan(&t.ID, &t.Name, &t.URL, &t.Events); err != nil {
+		var rawURL string
+		if err := rows.Scan(&t.ID, &t.Name, &rawURL, &t.Events); err != nil {
 			return nil, err
 		}
 		for ev := range strings.SplitSeq(t.Events, ",") {
 			if strings.TrimSpace(ev) == eventType {
+				dec, derr := crypto.DecryptSecretString(n.key, rawURL)
+				if derr != nil {
+					n.log.Error("webhook URL decryption failed; re-create webhook with current master key",
+						"webhook_id", t.ID, "name", t.Name, "err", derr)
+					t.decryptErr = fmt.Errorf("url decryption failed: %w", derr)
+				} else {
+					t.URL = dec
+				}
 				out = append(out, t)
 				break
 			}

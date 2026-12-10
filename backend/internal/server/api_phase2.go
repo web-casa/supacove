@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"strings"
-
-	"filippo.io/age"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/web-casa/supacove/backend/internal/agekey"
 	"github.com/web-casa/supacove/backend/internal/api"
@@ -43,7 +43,7 @@ func (a *apiService) GetAgeStatus(ctx context.Context, _ api.GetAgeStatusRequest
 	st, err := a.ageStatus(ctx)
 	if err != nil {
 		a.srv.log.Error("age status", "err", err)
-		return api.GetAgeStatus500JSONResponse{}, nil
+		return api.GetAgeStatus500JSONResponse{InternalJSONResponse: internalBody(ctx)}, nil
 	}
 	return api.GetAgeStatus200JSONResponse(st), nil
 }
@@ -54,19 +54,26 @@ func (a *apiService) PutAgeRecipient(ctx context.Context, request api.PutAgeReci
 		return api.PutAgeRecipient400JSONResponse{Code: "invalid_request", Message: i18n.T(ctx, "recipient is required", "recipient 为必填项")}, nil
 	}
 	rcp := strings.TrimSpace(body.Recipient)
-	// Validate by parsing and confirming it is an X25519 age recipient.
-	if _, err := age.ParseX25519Recipient(rcp); err != nil {
+	if len(rcp) > agekey.MaxRecipientLen {
 		return api.PutAgeRecipient400JSONResponse{Code: "invalid_recipient",
-			Message: i18n.T(ctx, "not a valid age recipient (expected age1…)", "不是有效的 age recipient（应为 age1…）")}, nil
+			Message: i18n.T(ctx, "age recipient exceeds maximum length", "age recipient 长度超过上限")}, nil
+	}
+	// Validate by parsing and confirming it is a supported age recipient
+	// (classic X25519 age1… or post-quantum hybrid ML-KEM-768+X25519 age1pq1…).
+	// Deliberately fixed-text error so a mis-pasted private key is never echoed.
+	if _, err := agekey.ParseRecipient(rcp); err != nil {
+		return api.PutAgeRecipient400JSONResponse{Code: "invalid_recipient",
+			Message: i18n.T(ctx, "not a valid age recipient (expected age1… or age1pq1…)", "不是有效的 age recipient（应为 age1… 或 age1pq1…）")}, nil
 	}
 	if err := a.srv.storeRecipient(ctx, rcp); err != nil {
 		a.srv.log.Error("store recipient", "err", err)
-		return api.PutAgeRecipient500JSONResponse{}, nil
+		return api.PutAgeRecipient500JSONResponse{InternalJSONResponse: internalBody(ctx)}, nil
 	}
-	a.srv.log.Info("age recipient configured", "key_id", agekey.Fingerprint(rcp))
+	a.srv.log.Info("age recipient configured", "key_id", agekey.Fingerprint(rcp), "algorithm", agekey.Algorithm(rcp))
 	st, err := a.ageStatus(ctx)
 	if err != nil {
-		return api.PutAgeRecipient500JSONResponse{}, nil
+		a.srv.log.Error("age status after put", "err", err)
+		return api.PutAgeRecipient500JSONResponse{InternalJSONResponse: internalBody(ctx)}, nil
 	}
 	return api.PutAgeRecipient200JSONResponse(st), nil
 }
@@ -77,7 +84,7 @@ func (a *apiService) ListDatabases(ctx context.Context, _ api.ListDatabasesReque
 	dbs, err := jobs.ListDatabases(a.srv.store.DB)
 	if err != nil {
 		a.srv.log.Error("list databases", "err", err)
-		return api.ListDatabases500JSONResponse{}, nil
+		return api.ListDatabases500JSONResponse{InternalJSONResponse: internalBody(ctx)}, nil
 	}
 	out := make([]api.Database, 0, len(dbs))
 	for _, d := range dbs {
@@ -92,12 +99,24 @@ func (a *apiService) CreateDatabase(ctx context.Context, request api.CreateDatab
 		return api.CreateDatabase400JSONResponse{Code: "invalid_request", Message: i18n.T(ctx, "name and connectionUri are required", "name 和 connectionUri 为必填项")}, nil
 	}
 	name := strings.TrimSpace(body.Name)
-	if len(name) > 100 {
+	if utf8.RuneCountInString(name) > 100 {
 		return api.CreateDatabase400JSONResponse{Code: "invalid_request", Message: i18n.T(ctx, "name must be at most 100 characters", "name 不能超过 100 个字符")}, nil
+	}
+	if hasControlChar(name) {
+		return api.CreateDatabase400JSONResponse{Code: "invalid_request", Message: i18n.T(ctx, "name must not contain control characters", "name 不能包含控制字符")}, nil
 	}
 	platform := "generic"
 	if body.Platform != nil {
 		platform = string(*body.Platform)
+	}
+	switch platform {
+	case "supabase", "neon", "railway", "generic":
+	default:
+		return api.CreateDatabase400JSONResponse{Code: "invalid_request", Message: i18n.T(ctx, "platform must be one of supabase, neon, railway, generic", "platform 必须为 supabase、neon、railway 或 generic 之一")}, nil
+	}
+	envTag := envTagOrEmpty(body.EnvTag)
+	if utf8.RuneCountInString(envTag) > 64 || hasControlChar(envTag) {
+		return api.CreateDatabase400JSONResponse{Code: "invalid_request", Message: i18n.T(ctx, "envTag must be at most 64 printable characters", "envTag 最多 64 个可见字符")}, nil
 	}
 
 	ci, err := pgclient.ParseURI(body.ConnectionUri)
@@ -129,7 +148,7 @@ func (a *apiService) CreateDatabase(ctx context.Context, request api.CreateDatab
 	enc, err := crypto.Encrypt(a.srv.key, []byte(body.ConnectionUri))
 	if err != nil {
 		a.srv.log.Error("encrypt credentials", "err", err)
-		return api.CreateDatabase500JSONResponse{}, nil
+		return api.CreateDatabase500JSONResponse{InternalJSONResponse: internalBody(ctx)}, nil
 	}
 
 	var id int64
@@ -137,20 +156,21 @@ func (a *apiService) CreateDatabase(ctx context.Context, request api.CreateDatab
 		`INSERT INTO databases (name, platform, env_tag, conn_encrypted, server_version, sslmode, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?, strftime('%s','now'), strftime('%s','now'))
 		 RETURNING id`,
-		name, platform, envTagOrEmpty(body.EnvTag), enc, test.ServerVersion, ci.SSLMode).Scan(&id)
+		name, platform, envTag, enc, test.ServerVersion, ci.SSLMode).Scan(&id)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
 			return api.CreateDatabase409JSONResponse{Code: "name_exists", Message: i18n.T(ctx, "a database with this name already exists", "同名数据库已存在")}, nil
 		}
 		a.srv.log.Error("create database", "err", err)
-		return api.CreateDatabase500JSONResponse{}, nil
+		return api.CreateDatabase500JSONResponse{InternalJSONResponse: internalBody(ctx)}, nil
 	}
 	a.srv.log.Info("database registered", "id", id, "name", name,
 		"host", ci.Host, "dbname", ci.DBName, "sslmode", ci.SSLMode, "server", test.ServerVersion)
 
 	d, err := jobs.GetDatabase(a.srv.store.DB, id)
 	if err != nil {
-		return api.CreateDatabase500JSONResponse{}, nil
+		a.srv.log.Error("get database after create", "id", id, "err", err)
+		return api.CreateDatabase500JSONResponse{InternalJSONResponse: internalBody(ctx)}, nil
 	}
 	// Surface the pooled-endpoint warning at registration time (P2-01): the
 	// wizard moment is where the user can still pick the direct endpoint.
@@ -171,7 +191,7 @@ func (a *apiService) GetDatabase(ctx context.Context, request api.GetDatabaseReq
 	}
 	if err != nil {
 		a.srv.log.Error("get database", "err", err)
-		return api.GetDatabase500JSONResponse{}, nil
+		return api.GetDatabase500JSONResponse{InternalJSONResponse: internalBody(ctx)}, nil
 	}
 	return api.GetDatabase200JSONResponse(a.dbToAPI(d, i18n.FromContext(ctx))), nil
 }
@@ -189,7 +209,8 @@ func (a *apiService) DeleteDatabase(ctx context.Context, request api.DeleteDatab
 		                  WHERE database_id = databases.id AND status IN ('pending','running'))`,
 		request.Id)
 	if err != nil {
-		return api.DeleteDatabase500JSONResponse{}, nil
+		a.srv.log.Error("delete database", "id", request.Id, "err", err)
+		return api.DeleteDatabase500JSONResponse{InternalJSONResponse: internalBody(ctx)}, nil
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		// Distinguish "unknown" from "active job" for a precise status code.
@@ -217,11 +238,12 @@ func (a *apiService) TriggerBackup(ctx context.Context, request api.TriggerBacku
 	}
 	if err != nil {
 		a.srv.log.Error("enqueue", "err", err)
-		return api.TriggerBackup500JSONResponse{}, nil
+		return api.TriggerBackup500JSONResponse{InternalJSONResponse: internalBody(ctx)}, nil
 	}
 	t, err := jobs.GetTask(a.srv.store.DB, jobID)
 	if err != nil {
-		return api.TriggerBackup500JSONResponse{}, nil
+		a.srv.log.Error("get task after enqueue", "job", jobID, "err", err)
+		return api.TriggerBackup500JSONResponse{InternalJSONResponse: internalBody(ctx)}, nil
 	}
 	return api.TriggerBackup202JSONResponse(taskToAPI(t, i18n.FromContext(ctx))), nil
 }
@@ -230,7 +252,7 @@ func (a *apiService) ListTasks(ctx context.Context, _ api.ListTasksRequestObject
 	tasks, err := jobs.ListTasks(a.srv.store.DB, 0, 50)
 	if err != nil {
 		a.srv.log.Error("list tasks", "err", err)
-		return api.ListTasks500JSONResponse{}, nil
+		return api.ListTasks500JSONResponse{InternalJSONResponse: internalBody(ctx)}, nil
 	}
 	out := make([]api.Task, 0, len(tasks))
 	for _, t := range tasks {
@@ -245,27 +267,28 @@ func (a *apiService) GetTask(ctx context.Context, request api.GetTaskRequestObje
 		return api.GetTask404JSONResponse{Code: "not_found", Message: i18n.T(ctx, "task not found", "任务不存在")}, nil
 	}
 	if err != nil {
-		return api.GetTask500JSONResponse{}, nil
+		a.srv.log.Error("get task", "job", request.Id, "err", err)
+		return api.GetTask500JSONResponse{InternalJSONResponse: internalBody(ctx)}, nil
 	}
 	return api.GetTask200JSONResponse(taskToAPI(t, i18n.FromContext(ctx))), nil
 }
 
 func (a *apiService) CancelTask(ctx context.Context, request api.CancelTaskRequestObject) (api.CancelTaskResponseObject, error) {
-	t, err := jobs.GetTask(a.srv.store.DB, request.Id)
-	if errors.Is(err, jobs.ErrNotFound) {
+	if _, err := jobs.GetTask(a.srv.store.DB, request.Id); errors.Is(err, jobs.ErrNotFound) {
 		// The contract declares 202/409/500; unknown ids are not cancelable.
 		return api.CancelTask409JSONResponse{Code: "not_found", Message: i18n.T(ctx, "task not found", "任务不存在")}, nil
+	} else if err != nil {
+		a.srv.log.Error("get task for cancel", "job", request.Id, "err", err)
+		return api.CancelTask500JSONResponse{InternalJSONResponse: internalBody(ctx)}, nil
 	}
-	if err != nil {
-		return api.CancelTask500JSONResponse{}, nil
-	}
-	_ = t
 	if err := a.srv.runner.Cancel(request.Id); err != nil {
-		return api.CancelTask409JSONResponse{Code: "not_cancelable", Message: err.Error()}, nil
+		return api.CancelTask409JSONResponse{Code: "not_cancelable",
+			Message: i18n.T(ctx, "task is not pending or running", "任务不在排队或运行状态，无法取消")}, nil
 	}
 	nt, err := jobs.GetTask(a.srv.store.DB, request.Id)
 	if err != nil {
-		return api.CancelTask500JSONResponse{}, nil
+		a.srv.log.Error("get task after cancel", "job", request.Id, "err", err)
+		return api.CancelTask500JSONResponse{InternalJSONResponse: internalBody(ctx)}, nil
 	}
 	return api.CancelTask202JSONResponse(taskToAPI(nt, i18n.FromContext(ctx))), nil
 }
@@ -368,10 +391,18 @@ func taskToAPI(t *jobs.Task, lang i18n.Lang) api.Task {
 	return out
 }
 
-// sanitizeForStore keeps failure messages credential-free end to end.
 func envTagOrEmpty(v *string) string {
 	if v == nil {
 		return ""
 	}
 	return strings.TrimSpace(*v)
+}
+
+func hasControlChar(s string) bool {
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return true
+		}
+	}
+	return false
 }
