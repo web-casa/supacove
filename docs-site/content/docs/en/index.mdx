@@ -10,7 +10,7 @@ import { ShieldAlert, RefreshCw, LifeBuoy, Lock } from "lucide-react";
 SupaCove is a self-hosted PostgreSQL backup service for Supabase, Neon,
 Railway, Aiven, Prisma Postgres, TigerData, Miget, Render and any self-hosted
 PostgreSQL. It streams `pg_dump` output through
-age encryption into **your own** object storage (S3 / R2 / B2 / MinIO) and
+age encryption into **your own** object storage (S3 / R2 / B2 / PGSTY Silo / RustFS / MinIO) and
 keeps a downloadable ciphertext copy in local staging.
 
 The product was originally called `supabackup`; the binary, image, metric
@@ -49,7 +49,7 @@ identifiers in these docs are shown exactly as the software expects them.
 
 ```text
 source pg_dump --format=custom
-  → age stream encryption (X25519 + ChaCha20-Poly1305)
+  → age stream encryption (ML-KEM-768 + X25519 post-quantum hybrid default; X25519 compatible; ChaCha20-Poly1305)
   → atomic commit in local staging (.inprogress → final name)
   → remote object-storage commit with read-back hash verification
   → optional embedded-PostgreSQL restore verification

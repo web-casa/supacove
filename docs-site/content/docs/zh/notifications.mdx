@@ -10,9 +10,15 @@ description: 三种事件、outbox 重试语义与投递日志
   “从未成功过”两类（暂停的库不再产生新的过期事件）。
 - `verification_failed`：恢复验证失败（任务本身仍为 succeeded）。
 
-每个事件向每个匹配的 webhook 各发送一次 JSON POST（一次轮询可能向多个目标 POST；
-失败重试时会再次访问上一轮已成功的目标），带
-`X-Supacove-Event` 与 `X-Supacove-Event-ID` 头（稳定去重键；过渡期同值发送改名前的 `X-Supabackup-*` 旧头）。
+每个事件向每个匹配的 webhook 各发送一次 JSON POST，带
+`X-Supacove-Event` 与 `X-Supacove-Event-ID` 头（稳定去重键；过渡期同值发送改名前的 `X-Supabackup-*` 旧头）。outbox 持久化每个已送达目标的 `delivered_targets`：若多个目标中部分失败，后续重试仅补发尚未成功的目标，不重复打扰已送达目标。
+
+<DocShot
+  src="/screenshots/zh/notifications-webhooks.png"
+  alt="SupaCove Webhook 通知与测试送达界面"
+  url="https://backup.example.com/#notifications"
+  caption="Webhook 订阅以 *** 脱敏展示，支持对已保存目标一键发送真实测试并查看投递日志"
+/>
 
 ## 投递语义（outbox）
 
@@ -24,8 +30,8 @@ description: 三种事件、outbox 重试语义与投递日志
 
 ## 测试与排查
 
-- “发送测试”立即做一次真实投递（不经过 outbox），返回送达与否与错误类别。
-- “投递日志”显示每条通知的状态、`attempts`（累计**失败轮数**，成功不计数，不等于
+- **URL 静态加密与脱敏**：webhook URL 在 SQLite 中使用主密钥加密保存（`enc:v1:`），API 与控制台仅展示 `scheme://host/***`，防止携带 token 的 Webhook 地址在界面或日志中泄露。
+- **“发送测试”**：支持在新建前测试，也支持对**已保存目标**直接点击“发送测试”（`POST /api/webhooks/{id}/test`，不经过 outbox），即时返回送达结果与错误类别。
+- **“投递日志”**：显示每条通知的状态、`attempts`（累计**失败轮数**，成功不计数，不等于
   HTTP 请求总数）与最后错误（错误已分类脱敏，不含 URL）。
-- webhook URL 允许指向内网/回环（自托管接收器是合法场景），但拒绝链路本地地址与
-  云元数据端点（含 IPv6 `fd00:ec2::254` 与 NAT64 编码）。
+- **SSRF 防护**：webhook URL 允许指向内网/回环（自托管接收器是合法场景），但通过统一 `netguard` 拒绝链路本地地址、云元数据端点（含 IPv6 `fd00:ec2::254`）、NAT64 与 6to4 地址。

@@ -1,0 +1,48 @@
+---
+title: 更新日志
+description: SupaCove 各版本功能演进、安全加固、后量子加密与兼容性变更
+---
+
+import { Callout } from "fumadocs-ui/components/callout";
+
+本页汇总 SupaCove 的关键版本演进与即将发布的变更；完整技术明细见仓库根目录 `CHANGELOG.md`。
+
+## v0.3.0（2026-12-10）
+
+### 新增能力
+- **后量子混合加密（`ML-KEM-768 + X25519`）**：内置 `filippo.io/age` 升级至 `v1.4.0`。`supacove age init` 默认生成 FIPS 203 后量子混合密钥（`age1pq1…` / `AGE-SECRET-KEY-PQ-1…`），同时 100% 向后兼容存量经典 X25519 密钥（`age1…`），并提供 `--classic` 供仅安装 `age < 1.3.0` 的离线恢复机显式回退。
+  - OpenAPI `AgeRecipientRequest.recipient` 上限无破坏放宽至 `4096` 字符，完整容纳 1,959 字符的 Bech32 后量子公钥。
+  - 恢复套件 `restore.sh` 严格按每个备份自身的 `manifest` 判定加密算法：PQ 归档内置纯 POSIX `age >= 1.3.0` 版本门禁（版本过低或 `1.3.0-rc.*` 预发布版直接以退出码 3 拦截并提示升级），缺失字段的旧 manifest 诚实标注 `unknown`。
+- **可配置恢复验证超时（`SB_VERIFY_TIMEOUT`）**：默认 `5m`，支持为数 GB 级大库配置充裕的自动恢复验证墙钟预算（如 `20m` / `30m`）。
+- **PostgreSQL 19 客户端与工具链升级**：
+  - Go 工具链升级至 **Go 1.27.4**（默认开启 TLS 1.3 `X25519MLKEM768` 混合密钥交换）。
+  - 容器镜像内置 PostgreSQL **14–19** 客户端矩阵（PG 19 源库在 PG 18 内嵌验证器中诚实分类为 `unsupported`）。
+  - 开发栈 `compose.yaml` 采用 **PGSTY Silo**（`pgsty/silo:RELEASE.2026-11-12T00-00-00Z`）替代已下架的 `minio/minio`。
+  - 文档站升级 Next.js `16.5.1` 与最新依赖，生产审计 0 漏洞。
+
+### 安全加固
+- **Webhook 与心跳 URL 静态加密与脱敏**：`webhooks.url` 与 `databases.heartbeat_url` 使用实例主密钥 AES-GCM 静态加密存储（`enc:v1:` 前缀，启动自动迁移）；API 仅返回 `scheme://host/***` 脱敏值，拒绝把脱敏占位符回写为目标，并新增 `POST /api/webhooks/{id}/test` 用于一键测试已保存目标。
+- **统一 `netguard` SSRF 防护**：统一拦截 IPv4/IPv6 链路本地、云元数据（含 `fd00:ec2::254`）、NAT64（RFC 6052）、IPv4 映射与 6to4 地址，覆盖 Webhook/心跳、S3/R2/B2 客户端、`pgx` 与 `pg_dump`（`hostaddr` 绑定，兼容多 IP 域名），同时合法放行局域网自建 S3 与本地 PG。
+- **认证、CSRF 与私钥擦除**：仅在 TCP 对端命中 `SB_TRUSTED_PROXIES` 时信任 `X-Forwarded-For`；CSRF 令牌升级为 HKDF 派生 `v2.`（无缝过渡旧 `v1` 会话）；通用脱敏与验证器脱敏链在截断前主动擦除 `AGE-SECRET-KEY-1…` 与 `AGE-SECRET-KEY-PQ-1…` 私钥；`PUT /api/age/recipient` 校验失败返回固定文案零回显。
+
+### 可靠性修复
+- **调度与通知**：新建/更新 Cron 调度将游标锚定至 `now`，不再在下一个 tick 立刻突击触发；outbox 引入每目标 `delivered_targets` 追踪，避免多目标部分失败重试时向已成功目标重复推送，并支持有界并发投递。
+- **大库、S3 分段与恢复套件**：修复 >156 GiB 备份 S3 Multipart 分片计算与保留清理筛选；`HEAD /api/ready` 与 `/api/healthz` 纳入免认证探针；Hosted Supabase 恢复 profile 自动确保 `supabase_realtime_admin` 角色存在；完善停机优雅退出与验证器陈旧 PID 检测。
+
+<Callout type="info" title="升级与兼容提醒">
+- 一旦数据库内 Webhook/心跳已自动迁移为 `enc:v1:` 静态加密，或实例生成了 `age1pq1…` 后量子密文，回退到旧版本二进制将无法解密新格式数据。升级前请先保留数据目录快照。
+- 升级后不会自动改变历史上已用经典 X25519 归档的旧密文抗量子属性；如需长期抗量子保护，请在切换 PQ 密钥后生成新备份或离线重加密历史归档。
+</Callout>
+
+---
+
+## v0.2.0
+
+- 品牌更名为 **SupaCove**（二进制、容器镜像、指标前缀与 Webhook 请求头同步迁移，过渡期保留 `supabackup_*` 指标与请求头别名；`SB_*` 环境变量前缀保持不变）。
+- 发布官方文档站点（Fumadocs 静态导出，中英文双语完整对照）。
+- 新增独立 Release 二进制（`linux/darwin × amd64/arm64`）与 GHCR 多架构镜像发布流水线。
+
+## v0.1.0
+
+- 首个可用版本：单二进制 Go + 内嵌 React 控制台 + SQLite 元数据库。
+- 完整流式备份流水线：`pg_dump -Fc` → `age` 流式加密 → 本地暂存原子提交 → S3/R2/B2 远端提交与读回 SHA-256 校验 → 可选内嵌 PostgreSQL 恢复验证 → Webhook outbox 与心跳监控。

@@ -9,11 +9,18 @@ import { Callout } from "fumadocs-ui/components/callout";
 
 目的地绑定到数据库之后，手动备份和定时备份都会自动使用它。目的地可以在控制台里配置，也可以通过 HTTP API 配置；没有命令行或环境变量的方式。
 
-两种方式都于 2026-10-08 在本地实例上实际执行过，使用 MinIO 作为 S3 兼容存储。Cloudflare R2 和 Backblaze B2 走的是同一套代码，但**我们还没有在真实服务上测试过**。
+已在真实多机环境中通过 **PGSTY Silo**、**RustFS** 与 **MinIO** 完成 S3 兼容存储的端到端备份、多段分片上传（含 GB 级密文）、读回 SHA-256 校验与预签名 URL 离线恢复测试。Cloudflare R2 和 Backblaze B2 走同一套 S3 协议代码路径，生产使用前建议先通过“测试并添加”验证读写删权限。
 
 ## 在控制台里配置
 
 打开顶部导航的**存储**。
+
+<DocShot
+  src="/screenshots/zh/storage-destinations.png"
+  alt="SupaCove 存储目的地与数据库绑定页面"
+  url="https://backup.example.com/#storage"
+  caption="存储管理：PGSTY Silo / S3 目的地诊断、保留策略与各数据库上传位置绑定"
+/>
 
 1. **添加目的地。** 填写平台、存储桶和凭据（[字段](#字段)与 API 相同），点击“测试并添加”。保存之前会先测试存储桶；失败时显示存储服务商的错误信息，不会保存任何内容。
 2. **各数据库的上传位置。** 在第二个面板里为每个数据库选择目的地。选“无”表示备份只留在本实例。更改从下一次备份起生效；该数据库有备份正在运行时会被拒绝。
@@ -95,8 +102,10 @@ curl -s -b cookies.txt -H "X-CSRF-Token: $CSRF" -H 'Content-Type: application/js
 
 `keepRemote` 与 `keepDays` 如何生效、哪些备份永远不会被清理，见[计划与保留](/zh/docs/scheduling)。
 
-<Callout title="读回校验无法关闭">
-每次上传后都会从桶里读回密文，并与密文的 SHA-256 比对。这项检查始终执行：`verifyReadback` 会被保存并原样返回，但把它设为 `false` 并不会跳过校验。
+<Callout title="读回校验无法关闭，并建议配置桶生命周期">
+- 每次上传后都会从桶里读回密文，并与密文的 SHA-256 比对。这项检查始终执行：`verifyReadback` 会被保存并原样返回，但把它设为 `false` 并不会跳过校验。
+- 端点地址受统一 `netguard` SSRF 防护保护（拦截链路本地与云元数据地址，合法放行局域网自建 PGSTY Silo / RustFS / MinIO）。
+- 建议在对象存储桶上配置 1–7 天的 `AbortIncompleteMultipartUpload` 生命周期规则，用于自动回收极端 `SIGKILL`/断电时未完成的分段上传碎片。
 </Callout>
 
 ### 凭据如何保存

@@ -19,8 +19,19 @@ import { Callout } from "fumadocs-ui/components/callout";
 <Callout>
 `succeeded` does NOT mean "restore-verified". Verification has its own verifyStatus shown beside the task: `pending` /
 `running` / `verified` / `failed` / `unsupported` / `skipped` (the UI label
-"not verified" maps to skipped).
+"not verified" maps to skipped). Sources newer than the embedded PG 18 verifier
+(e.g. PG 19) or requiring extensions absent from the stock build (e.g.
+TimescaleDB, VectorChord) classify honestly as `unsupported` rather than
+`failed`. Raise [`SB_VERIFY_TIMEOUT`](/docs/configuration#restore-verification-off-by-default)
+for multi-GB databases.
 </Callout>
+
+<DocShot
+  src="/screenshots/en/backups-history.png"
+  alt="SupaCove recent backups and restore verification screen"
+  url="https://backup.example.com/#backups"
+  caption="Recent backups: independent succeeded, restore-verified and remote-committed badges with recovery kit and bucket downloads"
+/>
 
 ## Error classes and first steps
 
@@ -33,8 +44,9 @@ class's first troubleshooting step.
 
 ## Download forms
 
-1. **Recovery kit** (`restore-job<N>.sh`): hash-gated decrypt+restore script
-   for a succeeded backup.
+1. **Recovery kit** (`restore-job<N>.sh`): SHA-256 hash-gated decrypt+restore
+   script; encryption mode is read from the backup's own manifest (post-quantum
+   `age1pq1…` backups automatically verify `age >= 1.3.0` before decrypting).
 2. **Local ciphertext** (`backup-job<N>.dump.age`): the staged artifact,
    same-origin download.
 3. **Bucket object** (presigned URL, 15-minute TTL): only for remote-committed

@@ -12,10 +12,15 @@ description: Three events, outbox retry semantics and the delivery log
 - `verification_failed`: restore verification failed (the job itself is still
   succeeded).
 
-Each event is delivered to every matching webhook as one JSON POST each (a
-single outbox pass may POST to several targets, and a failed round re-visits
-targets that already succeeded in the previous round), with
-`X-Supacove-Event` and `X-Supacove-Event-ID` headers (a stable dedup key; the pre-rename `X-Supabackup-*` headers are sent with identical values during the transition).
+Each event is delivered to every matching webhook as one JSON POST each, with
+`X-Supacove-Event` and `X-Supacove-Event-ID` headers (a stable dedup key; the pre-rename `X-Supabackup-*` headers are sent with identical values during the transition). The outbox persists `delivered_targets` per notification so partial-failure retries only re-attempt targets that have not yet succeeded, rather than duplicating deliveries to healthy targets.
+
+<DocShot
+  src="/screenshots/en/notifications-webhooks.png"
+  alt="SupaCove notification webhooks and test delivery screen"
+  url="https://backup.example.com/#notifications"
+  caption="Webhooks display redacted URLs (***) with one-click live test delivery and outbox delivery log"
+/>
 
 ## Delivery semantics (outbox)
 
@@ -29,12 +34,16 @@ targets that already succeeded in the previous round), with
 
 ## Testing and diagnosing
 
-- "Send test" performs a real delivery immediately (outside the outbox) and
-  reports delivered/failed with an error category.
-- The delivery log shows state, `attempts` (cumulative FAILED rounds — a
+- **Encryption at rest & redaction**: webhook URLs are encrypted in SQLite with
+  the master secret (`enc:v1:`); the API and console only return
+  `scheme://host/***` so secret webhook tokens never appear in responses or logs.
+- **"Send test"**: works both before saving and directly on **saved targets**
+  (`POST /api/webhooks/{id}/test`, bypassing the outbox), reporting delivered or
+  failed with an error category immediately.
+- **Delivery log**: shows state, `attempts` (cumulative FAILED rounds — a
   success does not increment it, and it is not an HTTP request count) and last
   error per notification (errors are classified and redacted; URLs are never
   stored there).
-- Webhook URLs may point at LAN/loopback receivers (a supported scenario) but
-  link-local and cloud-metadata endpoints are refused — including IPv6
-  `fd00:ec2::254` and NAT64 encodings.
+- **SSRF defense**: webhook URLs may point at LAN/loopback receivers (a
+  supported scenario), while unified `netguard` blocks link-local, cloud-metadata
+  endpoints (including IPv6 `fd00:ec2::254`), NAT64 and 6to4 addresses.

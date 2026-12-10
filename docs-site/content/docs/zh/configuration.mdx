@@ -42,6 +42,7 @@ import { Callout } from "fumadocs-ui/components/callout";
 | `SB_VERIFY_ENABLED` | `false` | 开启每次成功备份后的内嵌 PostgreSQL 恢复验证 |
 | `SB_VERIFY_IDENTITY_FILE` | 空 | 开启验证**必须**提供 age 私钥文件；要求为普通文件、非符号链接、无 group/other 权限且运行用户可读（0600 或 0400） |
 | `SB_VERIFY_PGBIN` | 空 | 覆盖内嵌实例的服务端二进制目录 |
+| `SB_VERIFY_TIMEOUT` | `5m` | 单次自动恢复验证的墙钟预算（GB 级大库可按需调大，如 `30m`） |
 
 <Callout type="warn">
 开启验证意味着把解密私钥交给运行中的实例——这是一个显式的信任决策

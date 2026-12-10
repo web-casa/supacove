@@ -14,9 +14,8 @@ export function Providers({ locale, children }: { locale: "zh" | "en"; children:
       i18n={{
         ...uiI18n.provider(locale),
         onLocaleChange: (v) => {
-          // Remember the explicit choice for future readers (e.g. a client-side
-          // "/" redirect); the static build itself never negotiates language.
-          document.cookie = `sc_lang=${v}; path=/; max-age=31536000; samesite=lax`;
+          // Pure static export has no server-side language negotiation; switch
+          // directly between unprefixed English routes and /zh routes.
           const path = window.location.pathname.replace(/^\/zh(?=\/|$)/, "");
           router.replace(localePath(v, path === "/" ? "" : path));
         },

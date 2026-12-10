@@ -18,13 +18,28 @@ const STRINGS = {
 /** Locale-independent path of a doc: slug ["quickstart"] → "/docs/quickstart". */
 const docPath = (slug?: string[]) => `/docs${slug?.length ? `/${slug.join("/")}` : ""}`;
 
+/** Flatten pageTree folders in sidebar reading order so nested guides also get numbered. */
+type TreeNode = (typeof source.pageTree)[Lang]["children"][number];
+function flattenPages(nodes: TreeNode[]): Array<{ url: string }> {
+  const out: Array<{ url: string }> = [];
+  for (const n of nodes) {
+    if (n.type === "page") {
+      out.push(n);
+    } else if (n.type === "folder") {
+      if (n.index) out.push(n.index);
+      out.push(...flattenPages(n.children));
+    }
+  }
+  return out;
+}
+
 export async function DocsPageView({ lang, params: promise }: Props & { lang: Lang }) {
   const params = { lang, ...(await promise) };
   const page = source.getPage(params.slug, params.lang);
   if (!page) notFound();
 
   // Position in sidebar reading order, shown as "03 / 12" above the title.
-  const order = source.pageTree[params.lang].children.filter((n) => n.type === "page");
+  const order = flattenPages(source.pageTree[params.lang].children);
   const index = order.findIndex((n) => n.url === page.url);
   const pad = (n: number) => String(n).padStart(2, "0");
 

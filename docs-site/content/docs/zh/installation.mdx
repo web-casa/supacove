@@ -11,9 +11,9 @@ SupaCove 是单个 Go 二进制（内嵌前端）。运行期外部依赖只有�
 
 | 依赖 | 用途 | 版本要求 |
 |---|---|---|
-| PostgreSQL 客户端工具 | `pg_dump` / `pg_restore` | 14–18（镜像内置；二进制部署装本机） |
-| age（算法库） | 加解密 | 服务内置 Go 库 filippo.io/age，**不需要** age CLI |
-| S3 兼容对象存储 | 远端提交（可选但推荐） | S3 / R2 / B2 / MinIO |
+| PostgreSQL 客户端工具 | `pg_dump` / `pg_restore` | 14–19（镜像内置；二进制部署装本机） |
+| age（算法库） | 加解密 | 服务内置 Go 库 filippo.io/age（默认 ML-KEM-768 + X25519 后量子混合，兼容经典 X25519），**不需要** age CLI |
+| S3 兼容对象存储 | 远端提交（可选但推荐） | S3 / R2 / B2 / PGSTY Silo / RustFS / MinIO |
 
 ## 预构建制品（推荐）
 
@@ -26,7 +26,7 @@ docker run -d -p 8080:8080 -v supacove-data:/app/data \
   ghcr.io/web-casa/supacove:latest
 ```
 
-镜像自带 PostgreSQL 客户端矩阵 14–18，宿主机无需安装 pg_dump；以非
+镜像自带 PostgreSQL 客户端矩阵 14–19，宿主机无需安装 pg_dump；以非
 root（UID 10001）运行。生产 compose 示例与环境变量表见仓库
 [docs/deployment.md](https://github.com/web-casa/supacove/blob/main/docs/deployment.md)。
 
@@ -45,14 +45,13 @@ docker build --target runtime -t supacove:<tag> .
 ```
 
 <Callout>
-发布用的 `runtime` 就是 Dockerfile 的默认（最后）stage；ADR-004 的实验
-镜像（含内嵌 PostgreSQL 服务端）在单独的 `Dockerfile.spike` 里，不会发布。
+发布用的 `runtime` 就是 Dockerfile 的默认（最后）stage，内置 PostgreSQL 14–19 客户端工具以及用于可选内嵌恢复验证的 PostgreSQL 18 服务端二进制（默认关闭，仅在配置 `SB_VERIFY_ENABLED=1` 并提供 age 私钥后启用；PG 19 源库在 PG 18 验证器上会诚实分类为 `unsupported`）。`Dockerfile.spike` 仅保留作 ADR-004 可行性验证。
 </Callout>
 
 ## 源码构建
 
 ```bash
-# 需要 Node 22（控制台前端）；Go 最终生效版本须 1.26.9+（与 go.mod 一致；
+# 需要 Node 22（控制台前端）；Go 最终生效版本须 1.27.4+（与 go.mod 一致；
 # 本地工具链更旧且允许自动下载时 GOTOOLCHAIN 会拉取满足版本，否则编译失败）
 make build     # = frontend + backend：先构建控制台并嵌入，再产出 bin/supacove
 ```
@@ -72,7 +71,7 @@ make build     # = frontend + backend：先构建控制台并嵌入，再产出 
 ## docker compose：仅开发
 
 仓库自带的 `compose.yaml` 内置 `SB_INSECURE_COOKIE=1` 与固定开发口令，
-并拉起开发用 PostgreSQL/MinIO——**只用于本地试用**。生产请自建 compose 或
+并拉起开发用 PostgreSQL 与 PGSTY Silo（MinIO 兼容 S3）——**只用于本地试用**。生产请自建 compose 或
 systemd，并确保：
 
 1. 前端位于 HTTPS 反代之后（会话 cookie 带 `Secure`；纯 HTTP 下无法登录是

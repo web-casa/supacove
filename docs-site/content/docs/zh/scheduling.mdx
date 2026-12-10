@@ -14,7 +14,14 @@ import { Callout } from "fumadocs-ui/components/callout";
 - **新鲜度阈值（小时）**：最近一次成功备份超过该时长，保护状态变为 EXPIRED；
   `0` = 关闭阈值。
 - **暂停**：暂停计划任务**且不再产生新的过期事件**（已有通知仍会投递）；手动“立即备份”不受影响。
-- **首次启用**：游标从零开始，配置保存后第一次 tick 即会触发（不等下一个 cron 时刻）。
+- **首次启用与修改**：新建或修改 Cron 计划时，游标会锚定到当前时间（`now`），从下一个匹配的 cron 时刻开始触发，不再在保存后的首个 tick 立刻突击备份；需要马上备份请点“立即备份”。
+
+<DocShot
+  src="/screenshots/zh/schedule-heartbeat.png"
+  alt="SupaCove 计划与心跳配置抽屉"
+  url="https://backup.example.com/#overview"
+  caption="单库计划与心跳抽屉：Cron 表达式、IANA 时区、新鲜度阈值与脱敏展示的心跳 URL"
+/>
 
 到期且该库已有任务在排队/运行时会跳过本轮（单库单并发），日志说明游标未推进、
 任务结束后补发一次。

@@ -1,10 +1,10 @@
 import defaultMdxComponents from "fumadocs-ui/mdx";
 import type { MDXComponents } from "mdx/types";
+import { DocShot } from "@/components/doc-shot";
 
 // The docs page passes this mapping to every MDX body, so fenced code,
-// headings, links and tables get the Fumadocs renderers (copy button, heading
-// anchors, scrollable tables). Callout/Tabs/Steps/Cards are still imported
-// explicitly at the top of each .mdx.
+// headings, links, tables and framed screenshots get consistent renderers.
+// Callout/Tabs/Steps/Cards are still imported explicitly at the top of each .mdx.
 export function getMDXComponents(components?: MDXComponents): MDXComponents {
-  return { ...defaultMdxComponents, ...components };
+  return { ...defaultMdxComponents, DocShot, ...components };
 }

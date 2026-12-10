@@ -3,7 +3,7 @@ import { Home } from "@/components/home";
 import { JsonLd } from "@/components/json-ld";
 import type { Lang } from "@/lib/i18n";
 import { SITE_META } from "@/lib/site-meta";
-import { OG_IMAGE, SITE_NAME, SITE_URL, absoluteUrl, alternates } from "@/lib/site";
+import { GITHUB_URL, OG_IMAGE, SITE_NAME, SITE_URL, absoluteUrl, alternates } from "@/lib/site";
 
 export function homeMetadata(lang: Lang): Metadata {
   const m = SITE_META[lang];
@@ -41,8 +41,9 @@ export function HomePage({ lang }: { lang: Lang }) {
               description: m.description,
               inLanguage: lang,
               applicationCategory: "DeveloperApplication",
-              // Ships as a Linux container image; see the installation page.
-              operatingSystem: "Linux (Docker)",
+              // Ships as a Linux container image and Linux/macOS standalone binaries; see the installation page.
+              operatingSystem: "Linux, macOS (Docker or standalone binary)",
+              sameAs: [GITHUB_URL],
               license: "https://www.gnu.org/licenses/agpl-3.0.html",
               // The software is free; compute, storage and egress are not.
               offers: { "@type": "Offer", price: 0, priceCurrency: "USD" },

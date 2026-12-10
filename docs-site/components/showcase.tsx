@@ -15,7 +15,7 @@ export function KeyCard({ t }: { t: HomeCopy }) {
     <div className="hv-key lp-reveal" aria-hidden>
       <div className="hv-key-back">
         <span>recipient</span>
-        <code>age1…</code>
+        <code>age1pq1…</code>
         <small>{k.recipient}</small>
       </div>
       <div className="hv-key-card">
@@ -25,10 +25,10 @@ export function KeyCard({ t }: { t: HomeCopy }) {
           <em>{k.offline}</em>
         </p>
         <pre>
-          <span># created: …</span>
-          <span># public key: age1…</span>
+          <span># created: … (ML-KEM-768+X25519)</span>
+          <span># public key: age1pq1…</span>
           <span className="hv-key-secret">
-            AGE-SECRET-KEY-1
+            AGE-SECRET-KEY-PQ-1
             <i />
           </span>
         </pre>
@@ -38,15 +38,14 @@ export function KeyCard({ t }: { t: HomeCopy }) {
   );
 }
 
-// Verbatim from the quickstart (content/docs/*/quickstart.mdx, steps 1–3).
+// Verbatim from the quickstart (content/docs/*/quickstart.mdx, steps 1–2).
 const COMMANDS: string[][] = [
-  ["docker build --target runtime -t supacove:local ."],
-  ["docker run -d --name supacove \\", "  -p 127.0.0.1:8080:8080 \\", "  -v supacove-data:/app/data \\", "  supacove:local"],
+  ["docker run -d --name supacove \\", "  -p 127.0.0.1:8080:8080 \\", "  -v supacove-data:/app/data \\", "  ghcr.io/web-casa/supacove:latest"],
   ["docker exec supacove /app/supacove bootstrap"],
 ];
 const OUTPUT = ["One-time bootstrap token (valid 15m0s):", "", "  jkwioY…"];
 
-/** The three real quickstart commands, then the three steps that follow. */
+/** The two real quickstart commands, then the three steps that follow. */
 export function Terminal({ t }: { t: HomeCopy }) {
   const term = t.quickstart.term;
   let n = 0;
@@ -59,7 +58,7 @@ export function Terminal({ t }: { t: HomeCopy }) {
     <div className="hv-term lp-reveal">
       <p className="hv-term-tab">
         <span>{term.tab}</span>
-        <span>01–03 / 06</span>
+        <span>01–02 / 05</span>
       </p>
       <pre>
         {COMMANDS.flatMap((cmd, i) => [
@@ -73,7 +72,7 @@ export function Terminal({ t }: { t: HomeCopy }) {
         <li>{term.nextLabel}</li>
         {term.next.map((step, i) => (
           <li key={step}>
-            <b>0{i + 4}</b>
+            <b>0{i + 3}</b>
             {step}
           </li>
         ))}

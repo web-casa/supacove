@@ -14,6 +14,13 @@ import { Tab, Tabs } from "fumadocs-ui/components/tabs";
    保存前服务器再做一次真实连接测试。
 4. 连接串以主密钥加密存储；界面上不再回显，只提供脱敏预览。
 
+<DocShot
+  src="/screenshots/zh/register-database.png"
+  alt="SupaCove 注册数据库表单"
+  url="https://backup.example.com/#overview"
+  caption="添加数据库：支持平台快捷引导、连接串/分字段双模式与即时预检"
+/>
+
 ## 平台注意事项
 
 <Tabs items={["Supabase", "Neon", "Railway", "自托管"]}>
@@ -32,21 +39,22 @@ import { Tab, Tabs } from "fumadocs-ui/components/tabs";
   <Tab value="自托管">
     主机必须从 SupaCove 容器可达：`localhost` 指容器自身，Docker 宿主机上的库
     请用 `host.docker.internal` 或局域网地址。角色需能读取 `pg_dump` 导出的全部内容
-    （库属主或 `pg_read_all_data` 成员，PostgreSQL 14+）。
+    （库属主或 `pg_read_all_data` 成员，PostgreSQL 14–19；已实测自建 PG 14–18、PostGIS、pgvector、Immich VectorChord 与 TimescaleDB）。
   </Tab>
 </Tabs>
 
 ## 其他托管 PostgreSQL
 
-下面这些平台提供标准 PostgreSQL，`pg_dump` 按理可以直接运行。**我们尚未逐一实测**，下表内容来自各平台自己的文档。控制台里没有它们的专用选项：注册时选“自托管/其他”，也就没有平台专属的连接预检提示，请按下表自行核对连接串。
+下面这些平台提供标准 PostgreSQL。其中 **Aiven（PG 18）** 与 **Layerbase（PG 19）** 及 **TimescaleDB（PG 17）** 已完成真实端到端备份与离线恢复测试；其余平台按各平台官方文档整理。控制台里没有它们的专用选项：注册时选“自托管/其他”，请按下表核对连接串。
 
-| 平台 | 连接串 | 注意 |
-|---|---|---|
-| Aiven | 服务概览页的 Service URI（主机以 `.aivencloud.com` 结尾，默认用户 `avnadmin`、库 `defaultdb`，自带 `sslmode=require`） | 端口不是 5432，以 Service URI 为准 |
-| Prisma Postgres | **直连（Direct TCP）连接串**，形如 `postgres://USER:PASSWORD@db.prisma.io:5432/?sslmode=require` | 基于 PostgreSQL 17；`prisma+postgres://` 形式的 Accelerate 连接串不能用于 `pg_dump` |
-| TigerData（Timescale） | 服务的连接串，加上 `sslmode=require` | **恢复有额外步骤**，见下方说明 |
-| Miget | 开启 Public Access 后给出的 External URL | 未开启时数据库只在 Miget 内部可达 |
-| Render | 数据库页面的 **External Database URL**，加上 `sslmode=require` | Internal URL 只在 Render 内部可达 |
+| 平台 | 实测状态 | 连接串 | 注意 |
+|---|---|---|---|
+| Aiven | 已实测（PG 18） | 服务概览页的 Service URI（主机以 `.aivencloud.com` 结尾，默认用户 `avnadmin`、库 `defaultdb`，自带 `sslmode=require`） | 端口不是 5432，以 Service URI 为准 |
+| Layerbase | 已实测（PG 19） | 项目给出的 PostgreSQL URI（`sslmode=require`） | PG 19 由内置 `pg_dump 19` 备份；内嵌 PG 18 验证器会诚实标为 `unsupported` |
+| TigerData（Timescale） | 已实测 TimescaleDB 2.19 | 服务的连接串，加上 `sslmode=require` | **恢复有额外步骤**，见下方说明 |
+| Prisma Postgres | 文档口径 | **直连（Direct TCP）连接串**，形如 `postgres://USER:PASSWORD@db.prisma.io:5432/?sslmode=require` | 基于 PostgreSQL 17；`prisma+postgres://` 形式的 Accelerate 连接串不能用于 `pg_dump` |
+| Miget | 文档口径 | 开启 Public Access 后给出的 External URL | 未开启时数据库只在 Miget 内部可达 |
+| Render | 文档口径 | 数据库页面的 **External Database URL**，加上 `sslmode=require` | Internal URL 只在 Render 内部可达 |
 
 <Callout type="warn" title="TigerData / TimescaleDB 的恢复">
 含 TimescaleDB 扩展的备份恢复时，必须在 `pg_restore` 之前执行`SELECT timescaledb_pre_restore();`、之后执行 `SELECT timescaledb_post_restore();`，并且不能使用并行恢复（`-j`）。恢复套件不会替你执行这两步：请先解密，再按TigerData 的逻辑备份文档手工恢复。内嵌恢复验证使用不带该扩展的 PostgreSQL，不适用于这类数据库。

@@ -14,7 +14,7 @@ GOBIN_DIR := $(GOBIN_DIR)
 endif
 OAPI := $(GOBIN_DIR)/oapi-codegen
 
-.PHONY: help build backend frontend image release api-gen api-check api-breaking metrics-check e2e docs docs-build docs-preview dev test lint check clean
+.PHONY: help build backend frontend image release api-gen api-check api-breaking metrics-check e2e docs docs-build docs-preview docs-screenshots dev test lint check clean
 .NOTPARALLEL:
 
 help:
@@ -93,6 +93,9 @@ docs-build: ## Build the documentation site (static export into docs-site/out)
 docs-preview: ## Serve the built docs site with Cloudflare Pages' local simulator
 	cd docs-site && npm run preview
 
+docs-screenshots: ## Capture bilingual 2x console screenshots into docs-site/public/screenshots/
+	node scripts/capture-docs-screenshots.mjs
+
 e2e: ## Playwright suite against the final embedded binary (scripts/e2e-run.sh)
 	cd frontend && npm ci && npx playwright install chromium
 	sh scripts/e2e-run.sh
@@ -126,4 +129,5 @@ check: lint frontend api-check api-breaking test ## Local gate: static checks + 
 	$(MAKE) build
 
 clean:
-	rm -rf bin dist frontend/dist frontend/node_modules
+	rm -rf bin dist frontend/dist frontend/node_modules docs-site/out docs-site/.next docs-site/.source
+	find backend/internal/web/dist -mindepth 1 ! -name '.gitkeep' -delete 2>/dev/null || true

@@ -23,6 +23,23 @@ manifest 的 `backupId` 是实例内标识（`job-N`），不是桶内对象键�
 这类备份的套件使用 `supabase` 模式恢复：需要一台带有 Supabase 扩展的服务器、一个新建的空库和超级用户连接，套件会在写入任何内容之前检查这三项。环境变量 `SUPACOVE_PROFILE=generic` 或 `supabase` 可以覆盖套件的默认值（旧名 `SUPABACKUP_PROFILE` 仍然有效）。完整步骤：[备份 Supabase 数据库](/zh/docs/guides/supabase-backup#恢复一份备份)。
 </Callout>
 
+<Callout title="后量子混合备份与 TimescaleDB 说明">
+- **ML-KEM-768 + X25519（`age1pq1…`）**：离线解密需要正式版 `age >= 1.3.0`
+  （生成的 `restore.sh` 会在解密前校验 `age --version`，版本过低时退出码 3
+  并给出升级指引）。升级 SupaCove 不会自动为历史上用经典 X25519 归档的旧密文
+  增加抗量子保护；长期留存的历史归档需轮换为 PQ 密钥后重新备份或离线再加密。
+- **TimescaleDB**：通用 `restore.sh` 要求目标库为空且不调用 TimescaleDB
+  生命周期钩子。恢复 TimescaleDB 备份请准备同版本 PostgreSQL + TimescaleDB
+  实例，依次执行 `CREATE EXTENSION timescaledb;` →
+  `SELECT timescaledb_pre_restore();` →
+  `age -d -i <id> <file> | pg_restore --dbname=<target> --no-owner --exit-on-error`（禁止 `-j`）
+  → `SELECT timescaledb_post_restore();`。
+- **PostgreSQL ≤ 16 恢复目标与对象存储清理**：恢复到 PG ≤ 16 服务器时请使用
+  匹配目标主版本的 `pg_restore`（`pg_restore 17+` 默认会下发 `SET transaction_timeout = 0;`，
+  PG ≤ 16 不识别）。另建议在 S3 桶上配置 1–7 天的 `AbortIncompleteMultipartUpload`
+  生命周期规则，自动回收极端 `SIGKILL`/断电留下的未完成分段上传。
+</Callout>
+
 ## 独立恢复：不依赖本实例
 
 实例完全丢失时，恢复只需要：

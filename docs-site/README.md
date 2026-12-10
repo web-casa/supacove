@@ -14,9 +14,9 @@ server at runtime. That constrains a few things:
   export. `/en/…` canonicalization now lives in `public/_redirects`
   (308 → unprefixed). **Language negotiation is intentionally dropped:**
   `/` is English for every browser and Chinese users switch via the header
-  switcher, which remembers the choice in the `sc_lang` cookie. This is a
-  deliberate trade-off, asserted by the smoke test so it cannot silently
-  regress.
+  switcher (which navigates directly between unprefixed English routes and
+  `/zh`). This is a deliberate trade-off, asserted by the smoke test so it
+  cannot silently regress.
 - **Search is baked, not queried.** `app/api/search/route.ts` exports the
   whole Orama index at build time (`staticGET`); the dialog uses the
   `type: "static"` client (wired in `lib/providers.tsx`) that loads it once

@@ -9,7 +9,7 @@ import { ShieldAlert, RefreshCw, LifeBuoy, Lock } from "lucide-react";
 
 SupaCove 是一个自托管的 PostgreSQL 备份服务，面向 Supabase、Neon、Railway、
 Aiven、Prisma Postgres、TigerData、Miget、Render 以及任意自托管 PostgreSQL。它把 `pg_dump` 的输出流式加密（age）后写入**你自己的**
-对象存储（S3 / R2 / B2 / MinIO），并在本地暂存一份可下载的密文。
+对象存储（S3 / R2 / B2 / PGSTY Silo / RustFS / MinIO），并在本地暂存一份可下载的密文。
 
 产品原名 `supabackup`：二进制、镜像、指标名和 webhook 请求头现已使用 `supacove` 新名（过渡期旧指标名与旧请求头作为等值别名并存），`SB_*` 环境变量前缀保持不变。文档里的命令和标识符都按软件实际接受的写法给出。
 
@@ -36,7 +36,7 @@ Aiven、Prisma Postgres、TigerData、Miget、Render 以及任意自托管 Postg
 
 ```text
 源库 pg_dump --format=custom
-  → age 流式加密（X25519 + ChaCha20-Poly1305）
+  → age 流式加密（默认 ML-KEM-768 + X25519 后量子混合，兼容 X25519；ChaCha20-Poly1305）
   → 本地暂存原子提交（staging，.inprogress → 最终名）
   → 远端对象存储提交（含读回哈希校验）
   → 可选：内嵌 PostgreSQL 恢复验证

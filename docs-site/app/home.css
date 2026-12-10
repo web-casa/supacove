@@ -2117,3 +2117,56 @@
     min-height: 18rem;
   }
 }
+
+/* ---- Landing console screenshot preview ---------------------------------- */
+
+.cp-wrap {
+  margin-top: 2rem;
+}
+
+.cp-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 1.25rem;
+}
+
+.cp-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.95rem;
+  border: 1px solid var(--sb-hairline-strong);
+  border-radius: 999px;
+  background: var(--color-fd-card);
+  color: var(--color-fd-muted-foreground);
+  font-size: 0.84rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    border-color 0.2s var(--sb-ease),
+    background-color 0.2s var(--sb-ease),
+    color 0.2s var(--sb-ease);
+}
+
+.cp-tab:hover {
+  border-color: color-mix(in srgb, var(--sb-signal) 50%, transparent);
+  color: var(--color-fd-foreground);
+}
+
+.cp-tab[data-active="true"] {
+  border-color: color-mix(in srgb, var(--sb-signal) 60%, transparent);
+  background: var(--sb-signal-soft);
+  color: var(--color-fd-foreground);
+}
+
+.cp-tab-num {
+  color: var(--sb-signal);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.cp-stage {
+  margin: 0;
+}

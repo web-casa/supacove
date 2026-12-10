@@ -600,3 +600,64 @@ div.prose {
   color: var(--color-fd-foreground);
   background-color: var(--color-fd-muted);
 }
+
+/* ---- Framed console screenshots (docs + landing) ------------------------- */
+
+.sb-shot {
+  margin: 1.75rem 0 2rem;
+}
+
+.sb-shot-frame {
+  overflow: hidden;
+  border: 1px solid var(--sb-hairline-strong);
+  border-radius: 14px;
+  background: var(--color-fd-card);
+  box-shadow: var(--sb-shadow);
+}
+
+.sb-shot-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.55rem 0.9rem;
+  border-bottom: 1px solid var(--sb-hairline);
+  background: color-mix(in srgb, var(--color-fd-muted) 65%, var(--color-fd-card));
+}
+
+.sb-shot-dots {
+  display: inline-flex;
+  gap: 0.35rem;
+}
+
+.sb-shot-dots i {
+  display: block;
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 50%;
+  background: var(--sb-hairline-strong);
+}
+
+.sb-shot-url {
+  overflow: hidden;
+  color: var(--color-fd-muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sb-shot-frame img {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 0;
+  background: #101317;
+}
+
+.sb-shot-cap {
+  margin-top: 0.65rem;
+  color: var(--color-fd-muted-foreground);
+  font-size: 0.8125rem;
+  line-height: 1.55;
+  text-align: center;
+}

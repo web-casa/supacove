@@ -15,7 +15,14 @@ Per database, in the "Schedule & heartbeat" drawer:
 - **Freshness threshold (hours)**: the newest successful backup older than
   this marks the database EXPIRED; `0` disables.
 - **Pause**: suspends scheduled runs **and stops new expiry events** for that database (already-queued notifications still deliver); manual "Back up now" keeps working.
-- **First enable**: the cursor starts at zero, so the first tick after saving fires immediately rather than waiting for the next cron instant.
+- **First enable & edits**: creating or updating a cron schedule anchors the cursor to `now` so the first run fires at the next matching cron instant rather than immediately on the next tick; press "Back up now" if you want an immediate backup.
+
+<DocShot
+  src="/screenshots/en/schedule-heartbeat.png"
+  alt="SupaCove schedule and heartbeat configuration drawer"
+  url="https://backup.example.com/#overview"
+  caption="Per-database schedule and heartbeat drawer: cron expression, IANA timezone, freshness threshold and redacted heartbeat URL"
+/>
 
 A due run whose database already has a pending/running job is skipped (one job
 per database); the log states the cursor did not advance and the slot re-fires

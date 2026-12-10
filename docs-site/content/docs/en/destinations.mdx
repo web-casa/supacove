@@ -12,13 +12,21 @@ Once a destination is bound to a database, manual and scheduled backups
 use it automatically. You configure destinations in the console or through
 the HTTP API; there is no CLI command or environment variable for them.
 
-Both were run against a local instance with MinIO as the S3-compatible
-store on 2026-10-08. Cloudflare R2 and Backblaze B2 use the same code path
-but **have not been tested by us against the real services**.
+End-to-end backups, multi-GB multipart uploads, read-back SHA-256 verification
+and presigned-URL standalone restores have been tested against **PGSTY Silo**,
+**RustFS** and **MinIO**. Cloudflare R2 and Backblaze B2 use the same S3 code
+path; run "Test and add" to verify put/get/delete permissions before production use.
 
 ## In the console
 
 Open **Storage** in the top bar.
+
+<DocShot
+  src="/screenshots/en/storage-destinations.png"
+  alt="SupaCove storage destinations and database bindings"
+  url="https://backup.example.com/#storage"
+  caption="Storage management: PGSTY Silo / S3 destination diagnostics, retention and per-database bindings"
+/>
 
 1. **Add destination.** Fill in the platform, bucket and credentials (the
    [fields](#fields) are the same as in the API) and press "Test and add".
@@ -119,10 +127,16 @@ needs anyway.
 How `keepRemote` and `keepDays` are applied, and which backups are never
 deleted: [Schedules & retention](/docs/scheduling).
 
-<Callout title="The read-back check cannot be switched off">
-Every upload is read back from the bucket and checked against the SHA-256
-of the ciphertext. That check always runs: `verifyReadback` is stored and
-returned, but setting it to `false` does not skip it.
+<Callout title="Read-back check, SSRF guard & bucket lifecycle">
+- Every upload is read back from the bucket and checked against the SHA-256
+  of the ciphertext. That check always runs: `verifyReadback` is stored and
+  returned, but setting it to `false` does not skip it.
+- Endpoints are validated by the unified `netguard` SSRF defense (blocking
+  link-local and cloud metadata addresses while allowing LAN self-hosted PGSTY
+  Silo, RustFS and MinIO).
+- Configure an `AbortIncompleteMultipartUpload` lifecycle rule (1–7 days) on
+  your bucket to automatically sweep orphaned uploads left by sudden `SIGKILL`
+  or power loss.
 </Callout>
 
 ### How credentials are kept

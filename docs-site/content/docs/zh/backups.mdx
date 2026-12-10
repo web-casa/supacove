@@ -18,8 +18,15 @@ import { Callout } from "fumadocs-ui/components/callout";
 
 <Callout>
 `succeeded` 不包含“已恢复验证”的含义。验证结果在任务的 verifyStatus 单独展示，枚举为 `pending` / `running` /
-`verified` / `failed` / `unsupported` / `skipped`（界面标签“未验证”对应 skipped）。
+`verified` / `failed` / `unsupported` / `skipped`（界面标签“未验证”对应 skipped）。若源库版本高于内嵌 PG 18（例如 PG 19）或使用了内嵌实例未预装的扩展（如 TimescaleDB、VectorChord），验证器会诚实标为 `unsupported` 而非误报 `failed`。GB 级大库可通过 [`SB_VERIFY_TIMEOUT`](/zh/docs/configuration#恢复验证默认关闭) 调高单次验证超时预算。
 </Callout>
+
+<DocShot
+  src="/screenshots/zh/backups-history.png"
+  alt="SupaCove 近期备份与恢复验证记录页面"
+  url="https://backup.example.com/#backups"
+  caption="近期备份记录：清晰区分成功、已恢复验证与远端已提交状态，支持直接下载恢复套件与密文"
+/>
 
 ## 错误类与第一步排查
 
@@ -31,7 +38,7 @@ import { Callout } from "fumadocs-ui/components/callout";
 
 ## 下载形态
 
-1. **恢复套件**（`restore-job<N>.sh`）：含哈希门禁与解密/恢复步骤的成功备份脚本。
+1. **恢复套件**（`restore-job<N>.sh`）：含密文 SHA-256 门禁、按该备份 manifest 判定的加密版本门禁（后量子 `age1pq1…` 备份自动校验 `age >= 1.3.0`）与解密/恢复步骤的脚本。
 2. **本地密文**（`backup-job<N>.dump.age`）：暂存区中的工件，同源下载。
 3. **桶内对象**（presigned URL，15 分钟有效）：仅对已远端提交的备份提供。
 

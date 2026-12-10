@@ -4,6 +4,87 @@ All notable changes to SupaCove (formerly supabackup).
 
 ## [Unreleased]
 
+## [0.3.0] — 2026-12-10
+
+### Added
+- **Post-quantum hybrid backup encryption (`ML-KEM-768 + X25519`)**: upgraded
+  `filippo.io/age` to `v1.4.0`. `supacove age init` now defaults to FIPS 203
+  hybrid keys (`age1pq1…` / `AGE-SECRET-KEY-PQ-1…`) while retaining full
+  backwards compatibility with existing classic X25519 keys (`age1…`) and
+  offering `--classic` for restore hosts pinned to `age < 1.3.0`.
+  - Expanded OpenAPI `AgeRecipientRequest.recipient` limit to `4096` chars to
+    accommodate 1,959-char Bech32 PQ recipients without breaking clients.
+  - Recovery kits (`restore.sh`) now classify encryption strictly from each
+    backup's own manifest (`m.Archive.Encryption.Recipient`), embedding a
+    pure-POSIX `age >= 1.3.0` version gate (rejecting `< 1.3.0` and `1.3.0`
+    prereleases with exit 3) for PQ archives while labeling legacy empty
+    manifests honestly as `unknown`.
+  - Added `SB_VERIFY_TIMEOUT` (default `5m`) so multi-GB databases can configure
+    an appropriate embedded restore verification wall-clock budget.
+- **PostgreSQL 19 client & toolchain upgrades**:
+  - Upgraded Go toolchain to `1.27.4` (`go.mod`, `Dockerfile`), added
+    `postgresql-client-19` to the container image (`14–19` client matrix; PG 19
+    sources classify honestly as `unsupported` on the embedded PG 18 verifier).
+  - Replaced discontinued `minio/minio` in `compose.yaml` with
+    `docker.io/pgsty/silo:RELEASE.2026-11-12T00-00-00Z`.
+  - Upgraded `docs-site` Next.js (`16.4.0` → `16.5.1`) and `zod` to clear all
+    production audit vulnerabilities.
+
+### Security
+- **Age private key scrubbing**: `pgclient.SanitizeMessage` and the verification
+  redactor now actively scrub both classic (`AGE-SECRET-KEY-1…`) and hybrid
+  (`AGE-SECRET-KEY-PQ-1…`) private keys prior to truncation; `PutAgeRecipient`
+  returns fixed-text validation errors so mis-pasted private keys are never
+  echoed.
+- **Webhook & heartbeat URL encryption at rest and API redaction**: webhook
+  URLs (`webhooks.url`) and per-database heartbeat URLs
+  (`databases.heartbeat_url`, preserving `""` and `"-"` sentinels) are now
+  encrypted at rest with the master key (`enc:v1:` prefix) and migrated
+  automatically on startup (note: once encrypted, downgrading to a pre-fix
+  binary will not decrypt `enc:v1:` rows). API responses return redacted
+  `scheme://host/***` display values, reject redacted placeholders on write,
+  and add `POST /api/webhooks/{id}/test` for testing saved targets.
+- **Unified `netguard` SSRF defense**: fail-closed IP/host validation (covering
+  IPv4/IPv6 link-local, AWS/GCP/Alibaba cloud metadata, RFC 6052 NAT64
+  prefixes, IPv4-compatible/translated and 6to4 addresses) applied across
+  webhooks/heartbeat, S3/R2/B2 storage clients, `pgclient` (`pgx`), and
+  `pg_dump` (`hostaddr` pinning) while preserving LAN MinIO and local PG.
+- **Auth & HTTP hardening**: `X-Forwarded-For` is honored only when the TCP
+  peer matches `SB_TRUSTED_PROXIES`; CSRF tokens upgraded to HKDF-derived
+  `v2.` subkeys with seamless legacy `v1` transition; login rate limiter
+  normalizes IPv4-mapped IPv6 and aggregates IPv6 by `/64` prefix while
+  preferring unlocked entries during eviction; HSTS enabled under HTTPS and
+  CSP tightened (`base-uri 'none'`, `object-src 'none'`, `form-action 'self'`);
+  download endpoints emit `Content-Disposition: attachment` and clear write
+  deadlines for slow streaming/reconcile paths.
+- **Redaction hardening**: longest-first deduplicated secret matching with
+  non-fail-open fallback, full URL/JSON/XML escape coverage, and UTF-8
+  rune-safe truncation across errors, logs, and notifications.
+
+### Fixed
+- **Scheduling & outbox reliability**: newly created or updated cron schedules
+  anchor `last_scheduled_at` to `now` instead of firing an immediate dump on
+  the next tick; schedule updates run in a single transaction; `GET /api/overview`
+  now populates `scheduleDue`; outbox tracks per-target `delivered_targets`
+  (migration `0016`) to avoid duplicate webhook deliveries during partial
+  retries and runs bounded parallel delivery.
+- **Backup, storage & verification pipeline**: fixed S3 multipart sizing for
+  backups >156 GiB, remote retention filtering and manifest-first deletion,
+  startup remote-resume timeout/secret-redaction/retention handling, isolated
+  verifier remote-fetch directory, conservative stale-PID detection, and
+  recovery-kit POSIX-only conninfo validation & `SUPACOVE_ALLOW_NONEMPTY=1`
+  delta table verification.
+- **API, metrics & console UX**: replaced empty 500 JSON responses with
+  structured errors, buffered `/metrics` exposition with `runtime/metrics`
+  and collector failure omission, added top-level React ErrorBoundary and
+  explicit session-check error screen, fixed masked webhook/heartbeat editing
+  and popup-safe presigned downloads, and synchronized docs-site quickstart,
+  sidebar numbering, and Cloudflare Pages security headers.
+- **CI & Docker**: split multi-arch GHCR publish jobs to fix digest output
+  overwrite, gated `:latest` to stable semver tags, fixed `.dockerignore`,
+  added `go mod download` cache layer, and dropped the unused default PG 18
+  cluster in the runtime image.
+
 ## [0.2.0] — 2026-10-09 · 改名发布 supabackup → SupaCove
 
 ### Changed

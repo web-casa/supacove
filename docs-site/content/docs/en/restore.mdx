@@ -30,6 +30,25 @@ or `supabase` overrides a kit's default. Walkthrough:
 [Back up a Supabase database](/docs/guides/supabase-backup#restore-a-backup).
 </Callout>
 
+<Callout title="Post-quantum hybrid backups & TimescaleDB">
+- **ML-KEM-768 + X25519 (`age1pq1…`)**: offline decryption requires stable
+  `age >= 1.3.0` (the generated `restore.sh` checks `age --version` and exits 3
+  on older versions). Upgrading SupaCove does **not** retroactively add
+  post-quantum protection to older X25519 ciphertexts — rotate keys and take
+  fresh backups (or re-encrypt offline) for long-lived archives.
+- **TimescaleDB**: the standard `restore.sh` expects an empty database and does
+  not call TimescaleDB's restore hooks. Restore TimescaleDB archives onto a
+  matching PostgreSQL + TimescaleDB server by running `CREATE EXTENSION
+  timescaledb;` → `SELECT timescaledb_pre_restore();` → `age -d -i <id>
+  <file> | pg_restore --dbname=<target> --no-owner --exit-on-error` (without
+  `-j`) → `SELECT timescaledb_post_restore();`.
+- **PostgreSQL ≤ 16 restore targets**: use a `pg_restore` major matching the
+  target server (PG 17+ `pg_restore` emits `SET transaction_timeout = 0;`,
+  which PostgreSQL ≤ 16 rejects). For S3 buckets, add an
+  `AbortIncompleteMultipartUpload` lifecycle rule (1–7 days) to sweep orphaned
+  uploads left by sudden `SIGKILL` or power loss.
+</Callout>
+
 ## Standalone restore: without this instance
 
 If the instance is gone entirely, recovery needs exactly:

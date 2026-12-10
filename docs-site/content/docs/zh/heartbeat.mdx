@@ -12,13 +12,19 @@ SupaCove 可以对接 healthchecks.io 一类的外部心跳监控服务：每次
 
 在数据库的“计划与心跳”抽屉中：
 
-- **心跳 URL**：留空 = 继承服务器级 `SB_HEARTBEAT_URL`；`-` = 显式禁用（成功与失败
-  ping 都不发）。
+- **心跳 URL**：使用实例主密钥静态加密存储（`enc:v1:`），控制台与 API 仅回显脱敏后的 `scheme://host/***`。留空 = 保持现有配置（或首次继承服务器级 `SB_HEARTBEAT_URL`）；`-` = 显式禁用（成功与失败 ping 都不发）。
 - **期望周期（小时）**：URL 为真实地址时必填；URL 为 `-`（禁用）时不要求正周期
   （禁用期间不发成功 ping，也不发失败 ping；已保存的周期值不会被自动清零，改回
   真实/继承 URL 后可继续使用）。继承兜底 URL 时，成功 ping 仍要求正周期。超过
   周期+宽限 未 ping，外部监控告警。
 - **宽限（小时）**：对周期的额外容忍。
+
+<DocShot
+  src="/screenshots/zh/schedule-heartbeat.png"
+  alt="SupaCove 心跳 URL 脱敏配置界面"
+  url="https://backup.example.com/#overview"
+  caption="心跳 URL 静态加密并以 *** 脱敏展示，支持显式禁用或继承全局兜底"
+/>
 
 ## 发送条件（成功 ping）
 

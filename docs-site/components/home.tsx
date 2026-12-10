@@ -2,6 +2,7 @@ import Link from "next/link";
 import { HomeLayout } from "fumadocs-ui/layouts/home";
 import { ArrowUpRight } from "lucide-react";
 import { baseOptions } from "@/app/layout.config";
+import { ConsolePreview } from "@/components/console-preview";
 import { Features } from "@/components/features";
 import { CipherStream } from "@/components/cipher-stream";
 import { Hero } from "@/components/hero";
@@ -55,11 +56,30 @@ export function Home({ lang }: { lang: "zh" | "en" }) {
           ))}
         </ul>
 
-        <section className="lp-section lp-wrap" aria-labelledby="lp-features">
+        <section className="lp-section lp-wrap" aria-labelledby="lp-console">
           <div className="lp-head-row">
             <div className="lp-head">
               <p className="lp-label">
                 <b>01</b>
+                {t.console.label}
+              </p>
+              <h2 id="lp-console">
+                <Phrases parts={t.console.title} />
+              </h2>
+              <p>{t.console.body}</p>
+            </div>
+            <Link className="lp-link" href={`${docs}/quickstart`}>
+              {t.console.link} →
+            </Link>
+          </div>
+          <ConsolePreview tabs={t.console.tabs} />
+        </section>
+
+        <section className="lp-section lp-wrap" aria-labelledby="lp-features">
+          <div className="lp-head-row">
+            <div className="lp-head">
+              <p className="lp-label">
+                <b>02</b>
                 {t.features.label}
               </p>
               <h2 id="lp-features">
@@ -78,7 +98,7 @@ export function Home({ lang }: { lang: "zh" | "en" }) {
             <div>
               <div className="lp-head">
                 <p className="lp-label">
-                  <b>02</b>
+                  <b>03</b>
                   {t.crypto.label}
                 </p>
                 <h2 id="lp-crypto">
@@ -107,7 +127,7 @@ export function Home({ lang }: { lang: "zh" | "en" }) {
           <div>
             <div className="lp-head">
               <p className="lp-label">
-                <b>03</b>
+                <b>04</b>
                 {t.quickstart.label}
               </p>
               <h2 id="lp-quickstart">
@@ -125,7 +145,7 @@ export function Home({ lang }: { lang: "zh" | "en" }) {
         <section className="lp-section lp-wrap" aria-labelledby="lp-pipeline">
           <div className="lp-head">
             <p className="lp-label">
-              <b>04</b>
+              <b>05</b>
               {t.pipeline.label}
             </p>
             <h2 id="lp-pipeline">
@@ -171,7 +191,7 @@ export function Home({ lang }: { lang: "zh" | "en" }) {
         <section className="lp-section lp-wrap lp-split" aria-labelledby="lp-guarantees">
           <div className="lp-head lp-sticky">
             <p className="lp-label">
-              <b>05</b>
+              <b>06</b>
               {t.guarantees.label}
             </p>
             <h2 id="lp-guarantees">
@@ -194,7 +214,7 @@ export function Home({ lang }: { lang: "zh" | "en" }) {
         <section className="lp-section lp-wrap lp-split" aria-labelledby="lp-faq">
           <div className="lp-head lp-sticky">
             <p className="lp-label">
-              <b>06</b>
+              <b>07</b>
               {t.faq.label}
             </p>
             <h2 id="lp-faq">
@@ -225,7 +245,7 @@ export function Home({ lang }: { lang: "zh" | "en" }) {
         <section className="lp-section lp-wrap" aria-labelledby="lp-index">
           <div className="lp-head">
             <p className="lp-label">
-              <b>07</b>
+              <b>08</b>
               {t.index.label}
             </p>
             <h2 id="lp-index">

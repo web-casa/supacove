@@ -17,6 +17,13 @@ import { Tab, Tabs } from "fumadocs-ui/components/tabs";
 4. The string is encrypted with the master secret and never shown again —
    only a redacted preview.
 
+<DocShot
+  src="/screenshots/en/register-database.png"
+  alt="SupaCove register database form"
+  url="https://backup.example.com/#overview"
+  caption="Add database form: platform selector, URI or field-by-field entry and instant pre-flight checks"
+/>
+
 ## Platform notes
 
 <Tabs items={["Supabase", "Neon", "Railway", "Self-hosted"]}>
@@ -39,26 +46,27 @@ import { Tab, Tabs } from "fumadocs-ui/components/tabs";
     The host must be reachable FROM the SupaCove container: `localhost` is
     the container itself; use `host.docker.internal` or a LAN address for a
     database on the Docker host. The role must be able to read everything
-    `pg_dump` exports (owner, or `pg_read_all_data` on PostgreSQL 14+).
+    `pg_dump` exports (owner, or `pg_read_all_data` on PostgreSQL 14–19;
+    end-to-end tested on PG 14–18, PostGIS, pgvector, Immich VectorChord and TimescaleDB).
   </Tab>
 </Tabs>
 
 ## Other managed PostgreSQL
 
-These platforms run standard PostgreSQL, so `pg_dump` is expected to work
-against them. **We have not tested them ourselves yet**: the notes below come
-from each platform's own documentation. The console has no dedicated option
-for them: register with
-"self-hosted/other", which also means no platform-specific pre-flight hints —
-check the connection string against this table yourself.
+These platforms run standard PostgreSQL. **Aiven (PG 18)**, **Layerbase (PG 19)**
+and **TimescaleDB (PG 17)** have been tested end-to-end (backup and standalone
+restore); the remaining entries come from each platform's documentation.
+Register them under "self-hosted/other" and verify the connection string against
+the table below.
 
-| Platform | Connection string | Notes |
-|---|---|---|
-| Aiven | The Service URI from the service overview (host ends in `.aivencloud.com`, default user `avnadmin`, database `defaultdb`, ships with `sslmode=require`) | The port is not 5432; use the one in the Service URI |
-| Prisma Postgres | The **direct TCP connection string**, e.g. `postgres://USER:PASSWORD@db.prisma.io:5432/?sslmode=require` | Based on PostgreSQL 17; `prisma+postgres://` Accelerate strings do not work with `pg_dump` |
-| TigerData (Timescale) | The service connection string, with `sslmode=require` | **Restores need extra steps**, see below |
-| Miget | The External URL shown once Public Access is enabled | Without it the database is reachable only inside Miget |
-| Render | The **External Database URL** from the database page, with `sslmode=require` | The Internal URL resolves only inside Render |
+| Platform | Status | Connection string | Notes |
+|---|---|---|---|
+| Aiven | Tested (PG 18) | The Service URI from the service overview (host ends in `.aivencloud.com`, default user `avnadmin`, database `defaultdb`, ships with `sslmode=require`) | The port is not 5432; use the one in the Service URI |
+| Layerbase | Tested (PG 19) | Project PostgreSQL URI (`sslmode=require`) | Dumped with bundled `pg_dump 19`; the embedded PG 18 verifier classifies PG 19 archives honestly as `unsupported` |
+| TigerData (Timescale) | Tested on TimescaleDB 2.19 | The service connection string, with `sslmode=require` | **Restores need extra steps**, see below |
+| Prisma Postgres | From docs | The **direct TCP connection string**, e.g. `postgres://USER:PASSWORD@db.prisma.io:5432/?sslmode=require` | Based on PostgreSQL 17; `prisma+postgres://` Accelerate strings do not work with `pg_dump` |
+| Miget | From docs | The External URL shown once Public Access is enabled | Without it the database is reachable only inside Miget |
+| Render | From docs | The **External Database URL** from the database page, with `sslmode=require` | The Internal URL resolves only inside Render |
 
 <Callout type="warn" title="Restoring TigerData / TimescaleDB">
 A backup that contains the TimescaleDB extension must be restored with
