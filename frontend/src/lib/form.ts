@@ -1,9 +1,15 @@
 // Wires a control to its <Field>: id plus the invalid/description ARIA pair.
-export function control(id: string, error?: string | null) {
+// Set hasHint when <Field> renders a hint so screen readers stay linked to
+// `${id}-msg` even when there is no validation error.
+export function control(
+  id: string,
+  error?: string | null,
+  hasHint?: boolean,
+) {
   return {
     id,
     "aria-invalid": error ? (true as const) : undefined,
-    "aria-describedby": error ? `${id}-msg` : undefined,
+    "aria-describedby": error || hasHint ? `${id}-msg` : undefined,
   };
 }
 

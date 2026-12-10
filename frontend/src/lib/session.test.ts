@@ -47,6 +47,33 @@ describe("session loss (401)", () => {
     expect(qc.getQueryData(["overview"])).toBeDefined();
   });
 
+  it("cancels an in-flight me probe so a delayed response cannot resurrect session", async () => {
+    const qc = newSessionQueryClient();
+    qc.setQueryData(["me"], { id: 1, username: "admin", createdAt: 0 });
+
+    let resolveMe!: (u: { id: number; username: string; createdAt: number }) => void;
+    const inflight = qc
+      .fetchQuery({
+        queryKey: ["me"],
+        queryFn: () =>
+          new Promise<{ id: number; username: string; createdAt: number }>(
+            (r) => {
+              resolveMe = r;
+            },
+          ),
+      })
+      .catch(() => undefined);
+
+    await failWith(qc, 401);
+    expect(qc.getQueryData(["me"])).toBeNull();
+
+    // Delayed response from the earlier ["me"] request resolves after 401.
+    resolveMe({ id: 1, username: "admin", createdAt: 0 });
+    await inflight;
+
+    expect(qc.getQueryData(["me"])).toBeNull();
+  });
+
   it("does not double-clear when already signed out", async () => {
     const qc = newSessionQueryClient();
     qc.setQueryData(["overview"], { databases: [] });

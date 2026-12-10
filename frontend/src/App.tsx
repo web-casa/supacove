@@ -2,9 +2,11 @@ import { useQuery } from "@tanstack/react-query";
 import { ServerCrash } from "lucide-react";
 import { api, type User } from "./api/client";
 import { useI18n } from "./i18n";
+import { errorMessage } from "./lib/format";
 import { AuthScreen } from "./components/AuthScreen";
 import { Dashboard } from "./components/Dashboard";
 import { SplashLayout } from "./components/SplashLayout";
+import { Button } from "./components/ui/Button";
 import { InlineMessage } from "./components/ui/InlineMessage";
 import { Spinner } from "./components/ui/Spinner";
 import { ToastProvider } from "./components/ui/Toaster";
@@ -47,6 +49,25 @@ export default function App() {
           <ServerCrash size={22} className="muted" aria-hidden />
           <h1>{t("app.serviceUnavailable")}</h1>
           <InlineMessage>{t("app.backendDown")}</InlineMessage>
+        </div>
+      </SplashLayout>
+    );
+  }
+  if (me.isError) {
+    return (
+      <SplashLayout>
+        <div className="auth-card">
+          <ServerCrash size={22} className="muted" aria-hidden />
+          <h1>{t("app.sessionCheckFailed")}</h1>
+          <InlineMessage>{errorMessage(me.error)}</InlineMessage>
+          <Button
+            variant="primary"
+            block
+            loading={me.isFetching}
+            onClick={() => me.refetch()}
+          >
+            {t("common.retry")}
+          </Button>
         </div>
       </SplashLayout>
     );

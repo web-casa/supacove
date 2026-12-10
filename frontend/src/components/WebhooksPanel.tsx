@@ -63,12 +63,7 @@ function WebhookRow({ hook }: { hook: Webhook }) {
   const toast = useToast();
   const { t } = useI18n();
   const test = useMutation({
-    mutationFn: () =>
-      api.testWebhook({
-        name: hook.name,
-        url: hook.url,
-        events: [...(hook.events ?? [])],
-      }),
+    mutationFn: () => api.testWebhookById(hook.id),
   });
   const del = useMutation({
     mutationFn: () => api.deleteWebhook(hook.id),

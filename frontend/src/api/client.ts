@@ -58,8 +58,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     // receiver's outcome in `detail` instead.
     throw new ApiError(
       resp.status,
-      body.code ?? "unknown",
-      body.message ?? body.detail ?? resp.statusText,
+      body.code || "unknown",
+      body.message || body.detail || resp.statusText || "Request failed",
     );
   }
   return body as T;
@@ -124,9 +124,9 @@ export type {
 export const api = {
   // me() resolves to null on 401 so stale cached users never keep the UI in
   // an authenticated state after logout or session expiry (review P1-11).
-  me: async (): Promise<User | null> => {
+  me: async ({ signal }: { signal?: AbortSignal } = {}): Promise<User | null> => {
     try {
-      return await request<User>("/api/auth/me");
+      return await request<User>("/api/auth/me", { signal });
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) return null;
       throw e;
@@ -143,12 +143,16 @@ export const api = {
       body: JSON.stringify({ token, username, password }),
     }),
   logout: () => request<void>("/api/auth/logout", { method: "POST" }),
-  healthDetails: () => request<HealthDetails>("/api/health/details"),
-  ready: () => request<HealthStatus>("/api/ready"),
+  healthDetails: ({ signal }: { signal?: AbortSignal } = {}) =>
+    request<HealthDetails>("/api/health/details", { signal }),
+  ready: ({ signal }: { signal?: AbortSignal } = {}) =>
+    request<HealthStatus>("/api/ready", { signal }),
 
   // Phase 7 surface.
-  overview: () => request<Overview>("/api/overview"),
-  databases: () => request<DatabaseList>("/api/databases"),
+  overview: ({ signal }: { signal?: AbortSignal } = {}) =>
+    request<Overview>("/api/overview", { signal }),
+  databases: ({ signal }: { signal?: AbortSignal } = {}) =>
+    request<DatabaseList>("/api/databases", { signal }),
   createDatabase: (body: DatabaseCreate) =>
     request<Database>("/api/databases", {
       method: "POST",
@@ -160,15 +164,17 @@ export const api = {
     request<
       operations["triggerBackup"]["responses"]["202"]["content"]["application/json"]
     >(`/api/databases/${id}/backups`, { method: "POST" }),
-  tasks: () => request<TaskList>("/api/tasks"),
-  getSchedule: (id: number) =>
-    request<ScheduleConfig>(`/api/databases/${id}/schedule`),
+  tasks: ({ signal }: { signal?: AbortSignal } = {}) =>
+    request<TaskList>("/api/tasks", { signal }),
+  getSchedule: (id: number, { signal }: { signal?: AbortSignal } = {}) =>
+    request<ScheduleConfig>(`/api/databases/${id}/schedule`, { signal }),
   putSchedule: (id: number, body: ScheduleUpdate) =>
     request<ScheduleConfig>(`/api/databases/${id}/schedule`, {
       method: "PUT",
       body: JSON.stringify(body),
     }),
-  webhooks: () => request<WebhookList>("/api/webhooks"),
+  webhooks: ({ signal }: { signal?: AbortSignal } = {}) =>
+    request<WebhookList>("/api/webhooks", { signal }),
   createWebhook: (body: WebhookCreate) =>
     request<Webhook>("/api/webhooks", {
       method: "POST",
@@ -181,8 +187,12 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  notifications: () => request<NotificationList>("/api/notifications"),
-  destinations: () => request<DestinationList>("/api/destinations"),
+  testWebhookById: (id: number) =>
+    request<WebhookTest>(`/api/webhooks/${id}/test`, { method: "POST" }),
+  notifications: ({ signal }: { signal?: AbortSignal } = {}) =>
+    request<NotificationList>("/api/notifications", { signal }),
+  destinations: ({ signal }: { signal?: AbortSignal } = {}) =>
+    request<DestinationList>("/api/destinations", { signal }),
   createDestination: (body: DestinationCreate) =>
     request<Destination>("/api/destinations", {
       method: "POST",
@@ -204,7 +214,8 @@ export const api = {
       method: "PUT",
       body: JSON.stringify({ destinationId }),
     }),
-  stats: () => request<StatsSummary>("/api/stats"),
+  stats: ({ signal }: { signal?: AbortSignal } = {}) =>
+    request<StatsSummary>("/api/stats", { signal }),
 };
 
 // Kit and artifact downloads are same-origin GETs carrying the session

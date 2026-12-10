@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
-import { api, type ScheduleConfig } from "../api/client";
+import { api, type ScheduleUpdate } from "../api/client";
 import { useI18n } from "../i18n";
 import { control, hasErrors, isHttpUrl, shown } from "../lib/form";
 import { errorMessage } from "../lib/format";
@@ -38,15 +38,32 @@ export function ScheduleForm({ databaseId, name, onDone }: Props) {
   const { t } = useI18n();
   const existing = useQuery({
     queryKey: ["schedule", databaseId],
-    queryFn: () => api.getSchedule(databaseId),
+    queryFn: ({ signal }) => api.getSchedule(databaseId, { signal }),
   });
   // Only the fields the user touched; everything else falls through to the
-  // server's current values.
-  const [form, setForm] = useState<Partial<ScheduleConfig>>({});
+  // server's current values. Numeric inputs use string drafts so clearing a
+  // field does not snap to 0 mid-edit.
+  const [form, setForm] = useState<{
+    cronExpr?: string;
+    cronTz?: string;
+    maxAgeHours?: string;
+    paused?: boolean;
+    heartbeatUrl?: string;
+    heartbeatClear?: boolean;
+    heartbeatPeriodHours?: string;
+    heartbeatGraceHours?: string;
+  }>({});
   const [submitted, setSubmitted] = useState(false);
   const cur = existing.data;
+  const curHb = cur?.heartbeatUrl ?? "";
+  // Backend masks configured heartbeat URLs (scheme://host/***). Never prefill
+  // the redacted display string into the editable input or PUT payload.
+  const hasStoredHb = curHb !== "" && curHb !== "-";
 
-  const hoursError = (v: number): string | null => {
+  const parseHours = (s: string): number =>
+    /^\d+$/.test(s.trim()) ? Number(s.trim()) : Number.NaN;
+  const hoursError = (s: string): string | null => {
+    const v = parseHours(s);
     if (!Number.isInteger(v) || v < 0) return t("schedule.error.hoursWhole");
     if (v > MAX_HOURS) return t("schedule.error.hoursMax", { n: MAX_HOURS });
     return null;
@@ -55,27 +72,47 @@ export function ScheduleForm({ databaseId, name, onDone }: Props) {
   const v = {
     cronExpr: form.cronExpr ?? cur?.cronExpr ?? "",
     cronTz: form.cronTz ?? cur?.cronTz ?? "UTC",
-    maxAgeHours: form.maxAgeHours ?? cur?.maxAgeHours ?? 0,
+    maxAgeHours: form.maxAgeHours ?? String(cur?.maxAgeHours ?? 0),
     paused: form.paused ?? cur?.paused ?? false,
-    heartbeatUrl: form.heartbeatUrl ?? cur?.heartbeatUrl ?? "",
+    heartbeatUrl:
+      form.heartbeatUrl ?? (hasStoredHb ? "" : (cur?.heartbeatUrl ?? "")),
+    heartbeatClear: form.heartbeatClear ?? false,
     heartbeatPeriodHours:
-      form.heartbeatPeriodHours ?? cur?.heartbeatPeriodHours ?? 0,
+      form.heartbeatPeriodHours ?? String(cur?.heartbeatPeriodHours ?? 0),
     heartbeatGraceHours:
-      form.heartbeatGraceHours ?? cur?.heartbeatGraceHours ?? 0,
+      form.heartbeatGraceHours ?? String(cur?.heartbeatGraceHours ?? 0),
   };
-  const set = <K extends keyof ScheduleConfig>(
-    k: K,
-    value: ScheduleConfig[K],
-  ) => setForm((f) => ({ ...f, [k]: value }));
+
+  const hbTrim = v.heartbeatUrl.trim();
+  const hbIsUrl = hbTrim !== "" && hbTrim !== "-";
+  const hbWillBeActive = hasStoredHb
+    ? !v.heartbeatClear && hbTrim !== "-"
+    : hbIsUrl;
 
   const save = useMutation({
-    mutationFn: () =>
-      api.putSchedule(databaseId, {
-        ...v,
-        cronExpr: v.cronExpr.trim(),
-        cronTz: v.cronTz.trim(),
-        heartbeatUrl: v.heartbeatUrl.trim(),
-      }),
+    mutationFn: () => {
+      // Send ONLY fields the user actually modified so concurrent edits from
+      // another session are not clobbered by stale cached values.
+      const payload: ScheduleUpdate = {};
+      if (form.cronExpr !== undefined) payload.cronExpr = form.cronExpr.trim();
+      if (form.cronTz !== undefined) payload.cronTz = form.cronTz.trim();
+      if (form.maxAgeHours !== undefined)
+        payload.maxAgeHours = parseHours(form.maxAgeHours);
+      if (form.paused !== undefined) payload.paused = form.paused;
+      if (form.heartbeatPeriodHours !== undefined)
+        payload.heartbeatPeriodHours = parseHours(form.heartbeatPeriodHours);
+      if (form.heartbeatGraceHours !== undefined)
+        payload.heartbeatGraceHours = parseHours(form.heartbeatGraceHours);
+      if (hasStoredHb) {
+        if (form.heartbeatClear) payload.heartbeatUrl = "";
+        else if (form.heartbeatUrl !== undefined && hbTrim !== "")
+          payload.heartbeatUrl = hbTrim;
+        // Otherwise omit heartbeatUrl so the backend preserves the encrypted URL.
+      } else if (form.heartbeatUrl !== undefined) {
+        payload.heartbeatUrl = hbTrim;
+      }
+      return api.putSchedule(databaseId, payload);
+    },
     onSuccess: (saved) => {
       qc.setQueryData(["schedule", databaseId], saved);
       qc.invalidateQueries({ queryKey: ["overview"] });
@@ -85,22 +122,23 @@ export function ScheduleForm({ databaseId, name, onDone }: Props) {
   });
 
   const cron = v.cronExpr.trim();
-  const hbUrl = v.heartbeatUrl.trim();
-  const hbActive = hbUrl !== "" && hbUrl !== "-";
+  const tzTrim = v.cronTz.trim();
+  const periodNum = parseHours(v.heartbeatPeriodHours);
   const errors = {
     cronExpr:
       cron !== "" && !cron.startsWith("@") && cron.split(/\s+/).length !== 5
         ? t("schedule.error.cron")
         : null,
-    cronTz: validTimezone(v.cronTz.trim()) ? null : t("schedule.error.tz"),
+    cronTz:
+      tzTrim === "" || validTimezone(tzTrim) ? null : t("schedule.error.tz"),
     maxAgeHours: hoursError(v.maxAgeHours),
     heartbeatUrl:
-      hbActive && !isHttpUrl(hbUrl) ? t("schedule.error.hbUrl") : null,
+      hbIsUrl && (!isHttpUrl(hbTrim) || hbTrim.includes("/***"))
+        ? t("schedule.error.hbUrl")
+        : null,
     heartbeatPeriodHours:
       hoursError(v.heartbeatPeriodHours) ??
-      (hbActive && v.heartbeatPeriodHours <= 0
-        ? t("schedule.error.period")
-        : null),
+      (hbWillBeActive && periodNum <= 0 ? t("schedule.error.period") : null),
     heartbeatGraceHours: hoursError(v.heartbeatGraceHours),
   };
   const visible = shown(errors, submitted);
@@ -123,7 +161,7 @@ export function ScheduleForm({ databaseId, name, onDone }: Props) {
       </div>
     );
   }
-  if (existing.isError) {
+  if (existing.isError && !existing.data) {
     return (
       <div className="subpanel">
         <InlineMessage>
@@ -174,12 +212,14 @@ export function ScheduleForm({ databaseId, name, onDone }: Props) {
           hint={t("schedule.hint.cron")}
         >
           <input
-            {...control(id("cron"), visible.cronExpr)}
+            {...control(id("cron"), visible.cronExpr, true)}
             className="mono"
             placeholder="0 3 * * *"
             value={v.cronExpr}
             spellCheck={false}
-            onChange={(e) => set("cronExpr", e.target.value)}
+            onChange={(e) =>
+              setForm((f) => ({ ...f, cronExpr: e.target.value }))
+            }
           />
         </Field>
         <Field
@@ -190,9 +230,10 @@ export function ScheduleForm({ databaseId, name, onDone }: Props) {
           <input
             {...control(id("tz"), visible.cronTz)}
             list={id("tz-list")}
+            placeholder="UTC"
             value={v.cronTz}
             spellCheck={false}
-            onChange={(e) => set("cronTz", e.target.value)}
+            onChange={(e) => setForm((f) => ({ ...f, cronTz: e.target.value }))}
           />
           <datalist id={id("tz-list")}>
             {TIMEZONES.map((tz) => (
@@ -207,29 +248,65 @@ export function ScheduleForm({ databaseId, name, onDone }: Props) {
           hint={t("schedule.hint.maxAge")}
         >
           <input
-            {...control(id("maxage"), visible.maxAgeHours)}
+            {...control(id("maxage"), visible.maxAgeHours, true)}
             className="num"
             type="number"
             min={0}
             max={MAX_HOURS}
             value={v.maxAgeHours}
-            onChange={(e) => set("maxAgeHours", Number(e.target.value))}
+            onChange={(e) =>
+              setForm((f) => ({ ...f, maxAgeHours: e.target.value }))
+            }
           />
         </Field>
         <Field
           label={t("schedule.field.hbUrl")}
           htmlFor={id("hb")}
           error={visible.heartbeatUrl}
-          hint={t("schedule.hint.hbUrl")}
+          hint={
+            hasStoredHb
+              ? v.heartbeatClear
+                ? t("schedule.hbClearing")
+                : t("schedule.hbStored", { url: curHb })
+              : t("schedule.hint.hbUrl")
+          }
         >
-          <input
-            {...control(id("hb"), visible.heartbeatUrl)}
-            className="mono"
-            placeholder="https://hc-ping.com/…"
-            value={v.heartbeatUrl}
-            spellCheck={false}
-            onChange={(e) => set("heartbeatUrl", e.target.value)}
-          />
+          <div className="input-affix">
+            <input
+              {...control(id("hb"), visible.heartbeatUrl, true)}
+              className="mono"
+              placeholder={hasStoredHb ? curHb : "https://hc-ping.com/…"}
+              value={v.heartbeatUrl}
+              readOnly={hasStoredHb && v.heartbeatClear}
+              aria-disabled={hasStoredHb && v.heartbeatClear ? true : undefined}
+              spellCheck={false}
+              onChange={(e) =>
+                setForm((f) => ({
+                  ...f,
+                  heartbeatUrl: e.target.value,
+                  heartbeatClear: false,
+                }))
+              }
+            />
+            {hasStoredHb && (
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-describedby={`${id("hb")}-msg`}
+                onClick={() =>
+                  setForm((f) => ({
+                    ...f,
+                    heartbeatClear: !v.heartbeatClear,
+                    heartbeatUrl: "",
+                  }))
+                }
+              >
+                {v.heartbeatClear
+                  ? t("schedule.hbKeep")
+                  : t("schedule.hbClear")}
+              </Button>
+            )}
+          </div>
         </Field>
         <Field
           label={t("schedule.field.period")}
@@ -244,7 +321,7 @@ export function ScheduleForm({ databaseId, name, onDone }: Props) {
             max={MAX_HOURS}
             value={v.heartbeatPeriodHours}
             onChange={(e) =>
-              set("heartbeatPeriodHours", Number(e.target.value))
+              setForm((f) => ({ ...f, heartbeatPeriodHours: e.target.value }))
             }
           />
         </Field>
@@ -260,7 +337,9 @@ export function ScheduleForm({ databaseId, name, onDone }: Props) {
             min={0}
             max={MAX_HOURS}
             value={v.heartbeatGraceHours}
-            onChange={(e) => set("heartbeatGraceHours", Number(e.target.value))}
+            onChange={(e) =>
+              setForm((f) => ({ ...f, heartbeatGraceHours: e.target.value }))
+            }
           />
         </Field>
       </div>
@@ -270,7 +349,9 @@ export function ScheduleForm({ databaseId, name, onDone }: Props) {
           type="checkbox"
           role="switch"
           checked={v.paused}
-          onChange={(e) => set("paused", e.target.checked)}
+          onChange={(e) =>
+            setForm((f) => ({ ...f, paused: e.target.checked }))
+          }
         />
         <span className="switch-track" aria-hidden />
         <span>

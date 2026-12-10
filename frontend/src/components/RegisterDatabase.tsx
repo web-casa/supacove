@@ -30,7 +30,22 @@ const EMPTY_FIELDS: ConnectionFields = {
   user: "",
   password: "",
 };
-const HOST_IN_URI = /@([^/?#]+?)(?::\d+)?(?:[/?#]|$)/;
+function extractHostFromUri(raw: string): string | null {
+  const trimmed = raw.trim();
+  const afterScheme = trimmed.replace(/^postgres(?:ql)?:\/\//i, "");
+  if (afterScheme === trimmed) return null;
+  const authority = afterScheme.split(/[/?#]/, 1)[0];
+  const at = authority.lastIndexOf("@");
+  if (at < 0) return null;
+  const hostport = authority.slice(at + 1);
+  if (hostport.startsWith("[")) {
+    const end = hostport.indexOf("]");
+    return end > 1 ? hostport.slice(1, end) : null;
+  }
+  const colon = hostport.lastIndexOf(":");
+  const host = colon >= 0 ? hostport.slice(0, colon) : hostport;
+  return host || null;
+}
 
 // Database registration, guided per platform. The connection string is
 // checked and prepared client-side (lib/connection.ts) so pooled endpoints,
@@ -48,6 +63,9 @@ export function RegisterDatabase({ onClose }: { onClose: () => void }) {
   const [reveal, setReveal] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [registered, setRegistered] = useState<Database | null>(null);
+  const [registeredWarningKey, setRegisteredWarningKey] = useState<
+    string | null
+  >(null);
 
   const create = useMutation({
     mutationFn: (body: DatabaseCreate) => api.createDatabase(body),
@@ -57,7 +75,10 @@ export function RegisterDatabase({ onClose }: { onClose: () => void }) {
       setUri("");
       setFields(EMPTY_FIELDS);
       setSubmitted(false);
-      qc.invalidateQueries();
+      qc.invalidateQueries({ queryKey: ["overview"] });
+      qc.invalidateQueries({ queryKey: ["databases"] });
+      qc.invalidateQueries({ queryKey: ["tasks"] });
+      qc.invalidateQueries({ queryKey: ["stats"] });
     },
   });
 
@@ -86,7 +107,7 @@ export function RegisterDatabase({ onClose }: { onClose: () => void }) {
     create.reset();
     // The host decides the platform: the picker follows whatever was pasted,
     // so the guidance shown always matches what will be registered.
-    const host = HOST_IN_URI.exec(value)?.[1];
+    const host = extractHostFromUri(value);
     if (!host) return;
     setProvider(detectProvider(host));
     if (isLocalHost(host) && sslMode === "require") setSslMode("prefer");
@@ -109,9 +130,10 @@ export function RegisterDatabase({ onClose }: { onClose: () => void }) {
     create.reset();
   };
 
+  const portTrim = fields.port.trim();
   const portOk =
-    /^\d*$/.test(fields.port.trim()) &&
-    (fields.port.trim() === "" || Number(fields.port) <= 65535);
+    /^\d*$/.test(portTrim) &&
+    (portTrim === "" || (Number(portTrim) >= 1 && Number(portTrim) <= 65535));
   const errors = {
     name: name.trim() === "" ? t("reg.error.name") : null,
     uri: mode === "uri" && uri.trim() === "" ? t("reg.error.uri") : null,
@@ -138,6 +160,13 @@ export function RegisterDatabase({ onClose }: { onClose: () => void }) {
     setSubmitted(true);
     if (blocked || !analysis) return;
     setRegistered(null);
+    const poolFinding = analysis.findings.find(
+      (f) =>
+        f.key === "conn.warn.sbTxPool" ||
+        f.key === "conn.warn.neonPooled" ||
+        f.key === "conn.warn.neonPort",
+    );
+    setRegisteredWarningKey(poolFinding?.key ?? null);
     create.mutate({
       name: name.trim(),
       // Derived from the host, never from the picker alone.
@@ -377,7 +406,9 @@ export function RegisterDatabase({ onClose }: { onClose: () => void }) {
       )}
       {registered?.poolingWarning && (
         <InlineMessage tone="warn" banner>
-          {registered.poolingWarning}
+          {registeredWarningKey
+            ? t(registeredWarningKey)
+            : registered.poolingWarning}
         </InlineMessage>
       )}
       {create.isError && (

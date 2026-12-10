@@ -6,6 +6,10 @@ export const zhCN: Dict = {
   "app.checking": "正在检查实例…",
   "app.serviceUnavailable": "服务不可用",
   "app.backendDown": "后端未响应就绪探测——将每 5 秒重试。",
+  "app.sessionCheckFailed": "无法验证会话状态",
+  "app.crash.title": "界面出现异常",
+  "app.crash.body": "页面渲染发生意外错误，请刷新页面以恢复。",
+  "app.crash.reload": "刷新页面",
 
   // ---- auth ---------------------------------------------------------------
   "auth.signIn.title": "登录",
@@ -60,6 +64,7 @@ export const zhCN: Dict = {
   "health.headline.none": "尚未注册任何数据库",
   "health.headline.protectedOne": "你的数据库已受保护",
   "health.headline.protectedAll": "全部 {n} 个数据库均已受保护",
+  "health.headline.attentionOne": "你的数据库需要关注",
   "health.headline.attention.one": "{total} 个数据库中有 {need} 个需要关注",
   "health.headline.attention.other": "{total} 个数据库中有 {need} 个需要关注",
   "health.detail.none": "在下方注册一个数据库，开始加密备份。",
@@ -128,6 +133,11 @@ export const zhCN: Dict = {
   "schedule.hint.maxAge": "超过即标记为已过期。0 = 关闭。",
   "schedule.field.hbUrl": "心跳 URL",
   "schedule.hint.hbUrl": "心跳监控，可选。留空继承服务器默认值；“-” 表示禁用。",
+  "schedule.hbStored":
+    "已配置：{url}。留空保持不变，输入新 URL 以替换，或输入“-”禁用。",
+  "schedule.hbClear": "使用默认",
+  "schedule.hbKeep": "保持当前",
+  "schedule.hbClearing": "保存后将清除此项并继承服务器默认值。",
   "schedule.field.period": "期望周期（小时）",
   "schedule.field.grace": "宽限期（小时）",
   "schedule.pause": "暂停计划备份",
@@ -309,6 +319,7 @@ export const zhCN: Dict = {
   "backups.download": "下载",
   "backups.howToFix": "如何修复",
   "backups.linkError": "无法获取下载链接：{msg}",
+  "backups.openLink": "打开下载链接",
 
   // ---- webhooks ---------------------------------------------------------------------
   "wh.title": "通知",

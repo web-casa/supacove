@@ -25,6 +25,9 @@ export function newSessionQueryClient(): QueryClient {
 function onAuthLost(qc: QueryClient, error: unknown): void {
   if (!(error instanceof ApiError) || error.status !== 401) return;
   if (qc.getQueryData(["me"]) == null) return; // already signed out (e.g. a bad login)
+  // Cancel any in-flight ["me"] probe so a delayed 200 cannot resurrect an
+  // expired session after we flip ["me"] to null.
+  void qc.cancelQueries({ queryKey: ["me"] });
   qc.setQueryData(["me"], null);
   qc.removeQueries({
     predicate: (q) => q.queryKey[0] !== "me" && q.queryKey[0] !== "ready",

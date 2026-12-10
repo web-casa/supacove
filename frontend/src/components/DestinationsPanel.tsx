@@ -72,6 +72,7 @@ function DestinationRow({
     onSuccess: () => {
       toast("ok", t("dest.toast.removed", { name: dest.name }));
       qc.invalidateQueries({ queryKey: ["destinations"] });
+      qc.invalidateQueries({ queryKey: ["stats"] });
     },
   });
   const location = `${dest.bucket}/${dest.prefix ?? ""}`;
@@ -193,14 +194,22 @@ function AddDestination({ onClose }: { onClose: () => void }) {
     onSuccess: (dest) => {
       toast("ok", t("dest.toast.added", { name: dest.name }));
       qc.invalidateQueries({ queryKey: ["destinations"] });
+      qc.invalidateQueries({ queryKey: ["stats"] });
       onClose();
     },
   });
 
   const needsEndpoint = platform !== "s3";
   const ep = endpoint.trim();
-  const copies = Number(keepRemote);
-  const days = Number(keepDays);
+  const validEndpoint = (s: string) => {
+    if (!isHttpUrl(s)) return false;
+    const u = new URL(s);
+    return u.pathname === "/" && u.search === "" && u.hash === "";
+  };
+  const copiesTrim = keepRemote.trim();
+  const daysTrim = keepDays.trim();
+  const copies = /^\d+$/.test(copiesTrim) ? Number(copiesTrim) : Number.NaN;
+  const days = /^\d+$/.test(daysTrim) ? Number(daysTrim) : Number.NaN;
   const errors = {
     name: name.trim() === "" ? t("dest.error.name") : null,
     endpoint:
@@ -208,7 +217,7 @@ function AddDestination({ onClose }: { onClose: () => void }) {
         ? needsEndpoint
           ? t("dest.error.endpointRequired")
           : null
-        : isHttpUrl(ep) && new URL(ep).pathname === "/"
+        : validEndpoint(ep)
           ? null
           : t("dest.error.endpoint"),
     region:

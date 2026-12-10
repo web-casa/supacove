@@ -6,6 +6,11 @@ const raw = {
   "app.serviceUnavailable": "Service unavailable",
   "app.backendDown":
     "The backend is not answering its readiness probe — retrying every 5s.",
+  "app.sessionCheckFailed": "Could not verify session",
+  "app.crash.title": "Something went wrong",
+  "app.crash.body":
+    "An unexpected rendering error occurred. Reload the page to recover.",
+  "app.crash.reload": "Reload page",
 
   // ---- auth ---------------------------------------------------------------
   "auth.signIn.title": "Sign in",
@@ -61,7 +66,8 @@ const raw = {
   "health.headline.none": "No databases registered yet",
   "health.headline.protectedOne": "Your database is protected",
   "health.headline.protectedAll": "All {n} databases are protected",
-  "health.headline.attention.one": "{need} of {total} database needs attention",
+  "health.headline.attentionOne": "Your database needs attention",
+  "health.headline.attention.one": "{need} of {total} databases needs attention",
   "health.headline.attention.other":
     "{need} of {total} databases need attention",
   "health.detail.none":
@@ -132,6 +138,11 @@ const raw = {
   "schedule.field.hbUrl": "Heartbeat URL",
   "schedule.hint.hbUrl":
     "Dead-man switch, optional. Empty inherits the server default; “-” disables.",
+  "schedule.hbStored":
+    "Stored: {url}. Leave empty to keep it, enter a new URL to replace, or “-” to disable.",
+  "schedule.hbClear": "Use default",
+  "schedule.hbKeep": "Keep current",
+  "schedule.hbClearing": "Will clear and inherit the server default on save.",
   "schedule.field.period": "Expected period (hours)",
   "schedule.field.grace": "Grace (hours)",
   "schedule.pause": "Pause scheduled backups",
@@ -323,6 +334,7 @@ const raw = {
   "backups.download": "Download",
   "backups.howToFix": "How to fix",
   "backups.linkError": "Could not get a download link: {msg}",
+  "backups.openLink": "Open download link",
 
   // ---- webhooks ---------------------------------------------------------------------
   "wh.title": "Notifications",

@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import {
   Bell,
   HardDriveUpload,
@@ -10,6 +10,8 @@ import {
 } from "lucide-react";
 import { api, type User } from "../api/client";
 import { useI18n } from "../i18n";
+import { errorMessage } from "../lib/format";
+import { useToast } from "../lib/toast";
 import { useHashView, type View } from "../lib/useHashView";
 import { Brand } from "./Brand";
 import { DeliveryLog } from "./DeliveryLog";
@@ -32,12 +34,24 @@ const NAV: { view: View; key: string; icon: LucideIcon }[] = [
 
 export function Dashboard({ user }: { user: User }) {
   const qc = useQueryClient();
-  const { t } = useI18n();
+  const toast = useToast();
+  const { lang, t } = useI18n();
   const [view, setView] = useHashView();
   const navRef = useRef<HTMLElement>(null);
+  const prevLang = useRef(lang);
+
+  // Refresh server-localized copy (remediation, pooling warnings) when the UI
+  // language switches so the active view matches the new Accept-Language.
+  useEffect(() => {
+    if (prevLang.current === lang) return;
+    prevLang.current = lang;
+    qc.invalidateQueries({ queryKey: ["tasks"] });
+    qc.invalidateQueries({ queryKey: ["databases"] });
+    qc.invalidateQueries({ queryKey: ["overview"] });
+  }, [lang, qc]);
 
   // Slide the active-pill under the current nav item (and keep it there when
-  // fonts load or the bar reflows).
+  // fonts load, language changes or the bar reflows).
   useLayoutEffect(() => {
     const nav = navRef.current;
     if (!nav) return;
@@ -50,15 +64,24 @@ export function Dashboard({ user }: { user: User }) {
     place();
     const observer = new ResizeObserver(place);
     observer.observe(nav);
+    for (const child of nav.children) observer.observe(child);
     return () => observer.disconnect();
-  }, [view]);
+  }, [view, lang]);
   const logout = useMutation({
     mutationFn: api.logout,
-    onSuccess: () => {
-      // Drop ALL authenticated cache immediately: a later 401 refetch must
-      // not resurrect stale data (review P1-11).
+    onSuccess: async () => {
+      // Cancel any in-flight ["me"] probe first so a delayed 200 cannot
+      // resurrect the signed-out session, then drop ALL authenticated cache
+      // immediately (review P1-11). Keep ["me"] = null and ["ready"] so App
+      // switches straight to AuthScreen without a splash.
+      await qc.cancelQueries({ queryKey: ["me"] });
       qc.setQueryData(["me"], null);
-      qc.removeQueries();
+      qc.removeQueries({
+        predicate: (q) => q.queryKey[0] !== "me" && q.queryKey[0] !== "ready",
+      });
+    },
+    onError: (e) => {
+      toast("danger", errorMessage(e));
     },
   });
 

@@ -53,7 +53,10 @@ export function DatabaseRow({
     mutationFn: () => api.deleteDatabase(entry.databaseId),
     onSuccess: () => {
       toast("ok", t("dbrow.toast.removed", { name: entry.name }));
-      qc.invalidateQueries();
+      qc.invalidateQueries({ queryKey: ["overview"] });
+      qc.invalidateQueries({ queryKey: ["databases"] });
+      qc.invalidateQueries({ queryKey: ["tasks"] });
+      qc.invalidateQueries({ queryKey: ["stats"] });
     },
   });
 

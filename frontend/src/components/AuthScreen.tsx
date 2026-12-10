@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { ArrowLeft, KeyRound, Terminal } from "lucide-react";
-import { api, ApiError } from "../api/client";
+import { api, ApiError, type User } from "../api/client";
 import { useI18n } from "../i18n";
 import { control, hasErrors, shown } from "../lib/form";
 import { errorMessage } from "../lib/format";
@@ -24,18 +24,20 @@ export function AuthScreen() {
   const [submitted, setSubmitted] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const invalidate = () => {
-    qc.setQueryData(["me"], undefined);
-    qc.invalidateQueries({ queryKey: ["me"] });
+  const onSignedIn = async (user: User) => {
+    // Cancel any in-flight ["me"] probe so a delayed unauthenticated response
+    // cannot overwrite the freshly authenticated user.
+    await qc.cancelQueries({ queryKey: ["me"] });
+    qc.setQueryData(["me"], user);
   };
 
   const login = useMutation({
     mutationFn: () => api.login(username, password),
-    onSuccess: invalidate,
+    onSuccess: onSignedIn,
   });
   const bootstrap = useMutation({
     mutationFn: () => api.bootstrap(token, username, password),
-    onSuccess: invalidate,
+    onSuccess: onSignedIn,
     // 409 means an admin already exists: fall back to the login form.
     onError: (e) => {
       if (e instanceof ApiError && e.status === 409) {

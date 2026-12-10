@@ -462,6 +462,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/webhooks/{id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Synchronously deliver a test event to a saved webhook by id. */
+        post: operations["testWebhookById"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/webhooks/test": {
         parameters: {
             query?: never;
@@ -547,7 +564,7 @@ export interface components {
             /** @description Freshness threshold; 0 disables expiry checks. */
             maxAgeHours: number;
             paused: boolean;
-            /** @description Dead-man switch URL (http/https). Empty inherits the process fallback (SB_HEARTBEAT_URL); the reserved value "-" explicitly disables the heartbeat for this database. */
+            /** @description Redacted display value of the dead-man switch URL (scheme://host/*** when configured, encrypted at rest). Empty inherits the process fallback (SB_HEARTBEAT_URL); the reserved value "-" explicitly disables the heartbeat for this database. Omit this field in PUT to preserve the stored URL unchanged. */
             heartbeatUrl?: string;
             /** @description Expected backup period for the dead-man switch. 0 means success pings are NOT sent (without a period there are no silence semantics to vouch for); fail pings still fire. A heartbeatUrl (except the "-" disable marker) requires a positive period. */
             heartbeatPeriodHours: number;
@@ -572,7 +589,7 @@ export interface components {
             /** Format: int64 */
             id: number;
             name: string;
-            /** @description Returned only to the authenticated admin; never logged by the server. */
+            /** @description Redacted display value of the webhook URL (scheme://host/***, encrypted at rest). Never logged by the server; use POST /webhooks/{id}/test to test a saved target. */
             url: string;
             events: ("backup_failed" | "backup_expired" | "verification_failed")[];
             /** Format: int64 */
@@ -819,7 +836,7 @@ export interface components {
             keyId?: string;
         };
         AgeRecipientRequest: {
-            /** @description age recipient string (age1…). */
+            /** @description age recipient string (age1… classic X25519 or age1pq1… ML-KEM-768 + X25519 post-quantum hybrid). */
             recipient: string;
         };
         Database: {
@@ -1835,6 +1852,8 @@ export interface operations {
             /** @description The ciphertext bytes. */
             200: {
                 headers: {
+                    /** @description Attachment filename for the ciphertext download. */
+                    "Content-Disposition"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -1867,6 +1886,8 @@ export interface operations {
             /** @description The recovery kit script. */
             200: {
                 headers: {
+                    /** @description Attachment filename for the restore.sh kit. */
+                    "Content-Disposition"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -2090,6 +2111,47 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Error"];
+                };
+            };
+            500: components["responses"]["Internal"];
+        };
+    };
+    testWebhookById: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Delivered. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebhookTestResult"];
+                };
+            };
+            /** @description Unknown id. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Delivery failed (status/rejection). */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebhookTestResult"];
                 };
             };
             500: components["responses"]["Internal"];

@@ -65,10 +65,11 @@ export function HealthSummary() {
       return v.total === 1
         ? t("health.headline.protectedOne")
         : t("health.headline.protectedAll", { n: v.total });
+    if (v.total === 1) return t("health.headline.attentionOne");
     return t("health.headline.attention", {
       need: v.needAttention,
       total: v.total,
-      count: v.total,
+      count: v.needAttention,
     });
   };
   const detail = (v: Summary): string => {

@@ -36,13 +36,33 @@ function TaskRow({
   databaseName?: string;
 }) {
   const { t: tr } = useI18n();
+  const [fallbackUrl, setFallbackUrl] = useState<string | null>(null);
   // The presigned URL is short-lived, so it is fetched on click, not up front.
+  // Open a blank window synchronously during the user gesture so strict popup
+  // blockers do not swallow the async redirect; if blocked, expose an inline link.
   const bucket = useMutation({
-    mutationFn: () => presignedUrl(t.id),
-    onSuccess: (url) => window.open(url, "_blank", "noopener"),
+    mutationFn: async () => {
+      const win = window.open("", "_blank");
+      if (win) win.opener = null;
+      try {
+        const url = await presignedUrl(t.id);
+        return { url, win };
+      } catch (err) {
+        win?.close();
+        throw err;
+      }
+    },
+    onSuccess: ({ url, win }) => {
+      if (win && !win.closed) {
+        setFallbackUrl(null);
+        win.location.replace(url);
+      } else {
+        setFallbackUrl(url);
+      }
+    },
   });
-  // Download links carry `download`: the API sends no Content-Disposition, so
-  // a bare link would navigate away and render the file inline.
+  // Kit and local ciphertext endpoints stream with Content-Disposition: attachment
+  // so large backups stream directly to disk without buffering in browser memory.
   const status = taskStatusMeta(t.status);
   const verify = verifyMeta(t.verifyStatus);
   const committed = t.remoteState === "committed";
@@ -110,17 +130,19 @@ function TaskRow({
               {tr("backups.bucketDl")}
             </Button>
           )}
-          {t.status === "succeeded" && !committed && (
-            <LinkButton
-              variant="ghost"
-              size="sm"
-              icon={Download}
-              href={artifactDownloadPath(t.id)}
-              download={`backup-job${t.id}.dump.age`}
-            >
-              {tr("backups.download")}
-            </LinkButton>
-          )}
+          {t.status === "succeeded" &&
+            !committed &&
+            t.remoteState !== "deleted" && (
+              <LinkButton
+                variant="ghost"
+                size="sm"
+                icon={Download}
+                href={artifactDownloadPath(t.id)}
+                download={`backup-job${t.id}.dump.age`}
+              >
+                {tr("backups.download")}
+              </LinkButton>
+            )}
         </div>
       </div>
       {t.status === "failed" && (t.remediation || t.errorMessage) && (
@@ -138,6 +160,20 @@ function TaskRow({
             )}
             {t.remediation && <p>{t.remediation}</p>}
           </div>
+        </div>
+      )}
+      {fallbackUrl && (
+        <div className="trow-extra">
+          <InlineMessage tone="info">
+            <a
+              href={fallbackUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => setFallbackUrl(null)}
+            >
+              {tr("backups.openLink")}
+            </a>
+          </InlineMessage>
         </div>
       )}
       {bucket.isError && (
