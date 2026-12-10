@@ -42,6 +42,7 @@ FROM debian:bookworm-slim AS runtime
 # verifier stays DISABLED unless the administrator sets SB_VERIFY_ENABLED=1
 # and supplies the age identity (phase-5 review P1-04).
 RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends curl ca-certificates gnupg \
     && install -d /usr/share/postgres-common/pgdg \
     && curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
