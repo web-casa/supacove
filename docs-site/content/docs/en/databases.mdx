@@ -98,3 +98,10 @@ supported**.
 A 422 shows only the fixed message ("connection test failed — verify host,
 port, credentials and TLS mode"); the driver error is never echoed — that is
 credential protection. Diagnose from the redacted detail line in the server log.
+
+<DocShot
+  src="/screenshots/en/db-connect-error.png"
+  alt="SupaCove redacted connection test failure banner during database registration"
+  url="https://backup.example.com/#overview"
+  caption="When a probe fails, the UI displays a fixed redacted message plus common network hints (such as Docker localhost) without echoing driver internals or passwords"
+/>

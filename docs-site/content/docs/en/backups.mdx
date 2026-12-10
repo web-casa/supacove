@@ -7,6 +7,12 @@ import { Callout } from "fumadocs-ui/components/callout";
 
 ## Task states
 
+<DocDiagram
+  kind="state-machine"
+  lang="en"
+  caption="Task lifecycle and orthogonal restore verification state machine: failures carry one of 8 error classes, and shutdown interruptions converge on startup."
+/>
+
 | State | Meaning |
 |---|---|
 | `pending` | queued |
@@ -41,6 +47,13 @@ found or clients missing), `disk` (local space/quota), `storage_upload`
 (remote upload or read-back failed; the local ciphertext is retained),
 `verification` (export integrity), `unknown` (fallback). Failed rows render the
 class's first troubleshooting step.
+
+<DocShot
+  src="/screenshots/en/backup-error-detail.png"
+  alt="SupaCove failed backup task showing error class badge and remediation guidance"
+  url="https://backup.example.com/#backups"
+  caption="Authentic failed task row: expands an inline How to fix card with error class badge and sanitized diagnostic details"
+/>
 
 ## Download forms
 

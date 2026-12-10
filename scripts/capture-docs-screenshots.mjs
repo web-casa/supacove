@@ -385,49 +385,122 @@ async function main() {
     await page.waitForSelector(".topbar", { timeout: 10_000 });
     await settleUI(page);
 
-    console.log("[6/6] Capturing full console walkthrough screenshots (zh + en)...");
+    console.log("[6/6] Capturing full 14-shot console walkthrough (zh + en = 28 PNGs)...");
     for (const lang of ["zh", "en"]) {
       const dir = join(OUT_ROOT, lang);
 
       // 1. Overview (HealthSummary + ProtectionPanel + PipelinePanel)
+      await page.setViewportSize({ width: 1280, height: 820 });
       await page.goto(`${BASE_URL}/#overview`, { waitUntil: "networkidle" });
       await switchLang(page, lang);
       await page.mouse.move(0, 0);
       await settleUI(page);
       await page.screenshot({ path: join(dir, "overview.png"), fullPage: true });
 
-      // 2. Register database form — scroll ProtectionPanel into view so full form fits cleanly
+      // 2. Health summary close-up (for monitoring.mdx)
+      const healthSec = page.locator("section.health").first();
+      await healthSec.scrollIntoViewIfNeeded();
+      await page.waitForTimeout(150);
+      await healthSec.screenshot({ path: join(dir, "health-summary.png") });
+
+      // 3. Register database form (clean default view)
       const addBtn = page.locator("section .panel-actions button").first();
       await addBtn.click();
       await page.mouse.move(0, 0);
       await settleUI(page);
-      const regPanel = page.locator("section.panel").nth(0);
-      await regPanel.scrollIntoViewIfNeeded();
+      const regForm = page.locator("form.subpanel").first();
+      await regForm.scrollIntoViewIfNeeded();
       await page.waitForTimeout(200);
-      await regPanel.screenshot({ path: join(dir, "register-database.png") });
-      await page.goto(`${BASE_URL}/#overview`, { waitUntil: "networkidle" });
+      await regForm.screenshot({ path: join(dir, "register-database.png") });
+
+      // 4. Supabase-specific registration preflight view (Session Pooler port 5432 + sslmode=require)
+      await regForm.locator('input[id="db-name"]').fill("supabase-prod");
+      await regForm
+        .locator('input[id="db-uri"], textarea[id="db-uri"], input[type="password"], input[placeholder*="postgres"]')
+        .first()
+        .fill("postgresql://postgres.qrkgdemo:demo-only-pass@aws-0-us-east-2.pooler.supabase.com:5432/postgres?sslmode=require");
+      await page.waitForTimeout(250);
+      await regForm.screenshot({ path: join(dir, "supabase-register.png") });
+
+      // 5. Connection test failure diagnostic view (for databases.mdx + troubleshooting.mdx)
+      await regForm.locator('input[id="db-name"]').fill("unreachable-db");
+      await regForm
+        .locator('input[id="db-uri"], textarea[id="db-uri"], input[type="password"], input[placeholder*="postgres"]')
+        .first()
+        .fill("postgresql://postgres:wrongpass@127.0.0.1:59999/postgres?sslmode=disable");
+      await regForm.locator('button[type="submit"]').click();
+      await regForm.locator(".inline-msg, [role='alert']").first().waitFor({ state: "visible", timeout: 8_000 }).catch(() => {});
+      // Ensure sticky topbar never overlaps element screenshots
+      await page.evaluate(() => {
+        const el = document.querySelector("form.subpanel");
+        if (el) window.scrollTo(0, Math.max(0, el.getBoundingClientRect().top + window.scrollY - 88));
+      });
+      await page.waitForTimeout(250);
+      await regForm.screenshot({ path: join(dir, "db-connect-error.png") });
+
+      // Reload cleanly to reset React state (same-hash goto does not unmount open forms)
+      await page.reload({ waitUntil: "networkidle" });
       await switchLang(page, lang);
       await settleUI(page);
 
-      // 3. Schedule & Heartbeat drawer open on first DB row
+      // 6. Focused schedule-form shot (the ScheduleForm subpanel itself on saas-prod)
       const schedBtn = page.locator(".table-dbs .trow-group").first().locator(".cell-actions button").nth(1);
       await schedBtn.click();
+      await page.locator('input[id^="cron-"]').first().waitFor({ state: "visible", timeout: 8_000 });
       await page.mouse.move(0, 0);
       await settleUI(page);
-      const protPanel = page.locator("section.panel").nth(0);
-      await protPanel.scrollIntoViewIfNeeded();
-      await page.waitForTimeout(200);
-      await protPanel.screenshot({ path: join(dir, "schedule-heartbeat.png") });
+      const schedForm = page.locator("form.subpanel").first();
+      await page.evaluate(() => {
+        const el = document.querySelector("form.subpanel");
+        if (el) window.scrollTo(0, Math.max(0, el.getBoundingClientRect().top + window.scrollY - 88));
+      });
+      await page.waitForTimeout(150);
+      await schedForm.screenshot({ path: join(dir, "schedule-form.png") });
 
-      // 4. Storage Destinations & Upload Targets (compact 1280x680 viewport avoids bottom void)
+      // 8. Focused heartbeat configuration shot (open analytics-dw schedule drawer & focus encrypted heartbeat URL)
+      await page.reload({ waitUntil: "networkidle" });
+      await switchLang(page, lang);
+      await settleUI(page);
+      const schedBtn2 = page.locator(".table-dbs .trow-group").nth(1).locator(".cell-actions button").nth(1);
+      await schedBtn2.click();
+      await page.locator('input[id^="hb-"]').first().waitFor({ state: "visible", timeout: 8_000 });
+      await settleUI(page);
+      const schedForm2 = page.locator("form.subpanel").first();
+      const hbInput = schedForm2.locator('input[id^="hb-"]').first();
+      await hbInput.focus();
+      await page.evaluate(() => {
+        const el = document.querySelector("form.subpanel");
+        if (el) window.scrollTo(0, Math.max(0, el.getBoundingClientRect().top + window.scrollY - 88));
+      });
+      await page.waitForTimeout(200);
+      await schedForm2.screenshot({ path: join(dir, "heartbeat-config.png") });
+
+      // 9. Storage Destinations & live diagnostic test ok banner
       await page.setViewportSize({ width: 1280, height: 680 });
       await page.goto(`${BASE_URL}/#storage`, { waitUntil: "networkidle" });
       await switchLang(page, lang);
-      await page.mouse.move(0, 0);
       await settleUI(page);
+      const testDestBtn = page.locator("section.panel").first().locator(".trow-group .cell-actions button").first();
+      if (await testDestBtn.count()) {
+        await testDestBtn.click();
+        await page.waitForSelector(".trow-extra", { timeout: 6_000 }).catch(() => {});
+        await page.waitForTimeout(250);
+      }
+      await page.mouse.move(0, 0);
       await page.screenshot({ path: join(dir, "storage-destinations.png"), fullPage: true });
 
-      // 5. Notifications & Webhooks (trigger real saved-target test button so green ok banner shows!)
+      // 10. Add Storage Destination form (R2/S3/B2 + retention fields)
+      const addDestBtn = page.locator("section.panel").first().locator(".panel-actions button").first();
+      if (await addDestBtn.count()) {
+        await addDestBtn.click();
+        await settleUI(page);
+        const destForm = page.locator("form.subpanel").first();
+        await destForm.scrollIntoViewIfNeeded();
+        await page.waitForTimeout(200);
+        await destForm.screenshot({ path: join(dir, "destination-form.png") });
+      }
+
+      // 11. Notifications & Webhooks (trigger real saved-target test button so green ok banner shows!)
       await page.goto(`${BASE_URL}/#notifications`, { waitUntil: "networkidle" });
       await switchLang(page, lang);
       await settleUI(page);
@@ -440,8 +513,19 @@ async function main() {
       await page.mouse.move(0, 0);
       await page.screenshot({ path: join(dir, "notifications-webhooks.png"), fullPage: true });
 
-      // 6. Backups history (shows verified badges, download & recovery kit buttons)
-      await page.setViewportSize({ width: 1280, height: 520 });
+      // 12. Add Webhook form open (shows event chips + test delivery button)
+      const addHookBtn = page.locator("section.panel").first().locator(".panel-actions button").first();
+      if (await addHookBtn.count()) {
+        await addHookBtn.click();
+        await settleUI(page);
+        const hookForm = page.locator("form.subpanel").first();
+        await hookForm.scrollIntoViewIfNeeded();
+        await page.waitForTimeout(200);
+        await hookForm.screenshot({ path: join(dir, "webhook-create.png") });
+      }
+
+      // 13. Backups history (shows verified badges, download & recovery kit buttons)
+      await page.setViewportSize({ width: 1280, height: 540 });
       await page.goto(`${BASE_URL}/#backups`, { waitUntil: "networkidle" });
       await switchLang(page, lang);
       await page.mouse.move(0, 0);
@@ -449,10 +533,39 @@ async function main() {
       await page.screenshot({ path: join(dir, "backups-history.png"), fullPage: true });
       await page.setViewportSize({ width: 1280, height: 820 });
 
-      console.log(`   captured 7 screenshots for locale=${lang} -> ${dir}`);
+      console.log(`   captured 13 healthy screenshots for locale=${lang} -> ${dir}`);
     }
 
-    console.log("DONE: All 14 bilingual screenshots captured cleanly.");
+    // 14. Trigger one real failed backup task (drop staging_app DB so pg_dump fails authentically)
+    //     to capture genuine error_class + remediation troubleshooting screenshot without tainting healthy shots.
+    console.log("   triggering one authentic failed backup for error_class / troubleshooting screenshot...");
+    run("docker", ["exec", PG_CONTAINER, "psql", "-U", "postgres", "-c", "DROP DATABASE IF EXISTS staging_app WITH (FORCE);"]);
+    const stagingDb = createdDBs.find((d) => d.name === "staging-app");
+    if (stagingDb) {
+      const failTask = await apiFetch(jar, "POST", `/api/databases/${stagingDb.id}/backups`);
+      const deadline = Date.now() + 30_000;
+      while (Date.now() < deadline) {
+        const res = await apiFetch(jar, "GET", "/api/tasks?limit=20");
+        const hit = (res.tasks ?? []).find((t) => t.id === failTask.id);
+        if (hit && hit.status === "failed") break;
+        await sleep(500);
+      }
+      for (const lang of ["zh", "en"]) {
+        const dir = join(OUT_ROOT, lang);
+        await page.setViewportSize({ width: 1280, height: 640 });
+        await page.goto(`${BASE_URL}/#backups`, { waitUntil: "networkidle" });
+        await switchLang(page, lang);
+        await page.mouse.move(0, 0);
+        await settleUI(page);
+        const backupsPanel = page.locator("section.panel").first();
+        await backupsPanel.scrollIntoViewIfNeeded();
+        await page.waitForTimeout(200);
+        await backupsPanel.screenshot({ path: join(dir, "backup-error-detail.png") });
+      }
+      console.log("   captured backup-error-detail.png (zh + en)");
+    }
+
+    console.log("DONE: All 28 bilingual screenshots (14 zh + 14 en) captured cleanly.");
   } finally {
     if (browser) await browser.close().catch(() => {});
     if (appProc && appProc.exitCode === null) {

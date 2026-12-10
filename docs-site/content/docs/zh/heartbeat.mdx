@@ -20,13 +20,19 @@ SupaCove 可以对接 healthchecks.io 一类的外部心跳监控服务：每次
 - **宽限（小时）**：对周期的额外容忍。
 
 <DocShot
-  src="/screenshots/zh/schedule-heartbeat.png"
-  alt="SupaCove 心跳 URL 脱敏配置界面"
+  src="/screenshots/zh/heartbeat-config.png"
+  alt="SupaCove 心跳 URL 加密脱敏配置特写"
   url="https://backup.example.com/#overview"
-  caption="心跳 URL 静态加密并以 *** 脱敏展示，支持显式禁用或继承全局兜底"
+  caption="心跳配置区：已保存的心跳 URL 静态加密并以 *** 脱敏占位，支持随时替换、继承全局默认或输入 - 显式禁用"
 />
 
 ## 发送条件（成功 ping）
+
+<DocDiagram
+  kind="deadman-switch"
+  lang="zh"
+  caption="死人开关工作原理：正常备份成功主动 Ping 续命；一旦宿主机宕机、断网或持续失败，外部监控在宽限期后直接告警。"
+/>
 
 1. 存在有效 URL（库级或兜底）且未被 `-` 禁用；
 2. 期望周期 > 0；

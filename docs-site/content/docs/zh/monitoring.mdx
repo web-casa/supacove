@@ -8,6 +8,12 @@ description: /metrics 语义、面板口径与告警建议
 `GET /metrics` 需要登录会话（Prometheus 抓取需携带会话凭据），返回
 `Cache-Control: no-store`。未认证请求得到 401 JSON。
 
+<DocDiagram
+  kind="monitoring-flow"
+  lang="zh"
+  caption="SupaCove /metrics 指标采集与告警建议链路：使用低基数指标族驱动 Prometheus、Grafana 与三条核心告警规则。"
+/>
+
 ## 指标家族
 
 过渡期内所有指标族同时以改名前的 `supabackup_*` 名称等值双发（deprecated 别名，改名后两个正式版本移除）；请尽快把抓取方切换到 `supacove_*`。例外：Phase 7 之前的快捷指标 `supabackup_jobs_succeeded` / `supabackup_jobs_failed` 只有旧名、没有新名——请改查 `supacove_jobs{status="succeeded"}` / `{status="failed"}`。
@@ -27,6 +33,13 @@ description: /metrics 语义、面板口径与告警建议
 标签只含低基数值（状态、库名、采集器名），不含任务 ID、主机或凭据。
 
 ## 控制台统计口径
+
+<DocShot
+  src="/screenshots/zh/health-summary.png"
+  alt="SupaCove 控制台顶部健康摘要与保护状态统计卡"
+  url="https://backup.example.com/#overview"
+  caption="控制台顶部健康摘要直观汇总受保护/已过期/从未备份/已暂停四类计数以及各库实时脉搏状态。"
+/>
 
 - **导出成功率**：已开始执行的任务中，导出成功（含“导出成功但上传失败”）的比例；
   排队即取消的任务双侧排除。

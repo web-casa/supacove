@@ -23,6 +23,14 @@ import { Callout } from "fumadocs-ui/components/callout";
 />
 
 1. **添加目的地。** 填写平台、存储桶和凭据（[字段](#字段)与 API 相同），点击“测试并添加”。保存之前会先测试存储桶；失败时显示存储服务商的错误信息，不会保存任何内容。
+
+<DocShot
+  src="/screenshots/zh/destination-form.png"
+  alt="SupaCove 添加存储目的地表单（S3 / R2 / B2 与保留份数/天数）"
+  url="https://backup.example.com/#storage"
+  caption="添加目的地表单：支持 S3 兼容（含 PGSTY Silo / RustFS）、Cloudflare R2 与 Backblaze B2，保存前强制执行写入/读回/删除测试"
+/>
+
 2. **各数据库的上传位置。** 在第二个面板里为每个数据库选择目的地。选“无”表示备份只留在本实例。更改从下一次备份起生效；该数据库有备份正在运行时会被拒绝。
 
 每个目的地所在的行还有**测试**（写入、读回并删除一个测试对象）、把存储桶与实例记录做比较的**对账**按钮，以及**删除**。仍有数据库上传到该目的地时，删除会被拒绝。

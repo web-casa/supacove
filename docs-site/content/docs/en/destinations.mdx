@@ -32,6 +32,14 @@ Open **Storage** in the top bar.
    [fields](#fields) are the same as in the API) and press "Test and add".
    The bucket is tested before anything is saved; a failure shows the
    storage provider's error and saves nothing.
+
+<DocShot
+  src="/screenshots/en/destination-form.png"
+  alt="SupaCove add storage destination form for S3, R2 and B2 with retention"
+  url="https://backup.example.com/#storage"
+  caption="Add destination form: supports S3-compatible services (including PGSTY Silo and RustFS), Cloudflare R2 and Backblaze B2 with mandatory write/read/delete probes"
+/>
+
 2. **Where each database uploads.** Pick a destination for each database
    in the second panel. "None" keeps its backups on the instance only. The
    change applies from the next backup and is refused while a backup of

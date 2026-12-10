@@ -61,6 +61,13 @@ SupaCove 在这条线的两边角色不同：
 
     在控制台点“添加数据库”，平台选 Supabase，粘贴连接串。预检会立即指出池化端点和缺失的 TLS 模式，保存前服务器还会做一次真实的连接测试。连接串加密存储，之后不再回显。
 
+    <DocShot
+      src="/screenshots/zh/supabase-register.png"
+      alt="SupaCove 控制台注册 Supabase Session Pooler 5432 连接串预检通过界面"
+      url="https://backup.example.com/#overview"
+      caption="粘贴 Supabase Session pooler（端口 5432 + sslmode=require）连接串后，预检即时确认与 pg_dump 兼容并给出右侧核对清单。"
+    />
+
     详见：[注册数据库](/zh/docs/databases)。
   </Step>
   <Step>
@@ -93,6 +100,13 @@ Supabase 备份的恢复套件使用 **`supabase` 模式**恢复。完整的 Sup
 ### 运行套件
 
 下载该任务的恢复套件和密文，然后执行：
+
+<DocShot
+  src="/screenshots/zh/backups-history.png"
+  alt="在备份记录页下载 Supabase 备份的恢复套件与远端密文"
+  url="https://backup.example.com/#backups"
+  caption="在备份记录页确认状态为成功且已上传远端后，点击右侧「恢复套件」与「下载（桶）」获取恢复所需文件。"
+/>
 
 ```bash
 export PGPASSWORD='<超级用户密码>'

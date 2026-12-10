@@ -7,6 +7,12 @@ import { Callout } from "fumadocs-ui/components/callout";
 
 ## 运行形态
 
+<DocDiagram
+  kind="runtime-modes"
+  lang="zh"
+  caption="两种官方交付形态对比：容器镜像开箱自带 PG 14–19 客户端与 PG 18 验证器；独立二进制适合无 Docker 宿主机。"
+/>
+
 SupaCove 是单个 Go 二进制（内嵌前端）。运行期外部依赖只有两项；age 以 Go 库内置：
 
 | 依赖 | 用途 | 版本要求 |
@@ -37,6 +43,13 @@ Web 控制台与 SQLite 控制面全部内嵌，无需 Docker；唯一外部依�
 源库 major）。systemd 示例与升级步骤同样见
 [docs/deployment.md](https://github.com/web-casa/supacove/blob/main/docs/deployment.md)
 的「二进制发行版」。
+
+<DocShot
+  src="/screenshots/zh/bootstrap.png"
+  alt="SupaCove 首次启动后的管理员引导初始化界面"
+  url="https://backup.example.com/"
+  caption="镜像或二进制首次启动后访问控制台，使用 supacove bootstrap 输出的一次性令牌创建管理员账户。"
+/>
 
 ## 本地构建镜像（可选）
 

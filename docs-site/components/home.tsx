@@ -72,7 +72,7 @@ export function Home({ lang }: { lang: "zh" | "en" }) {
               {t.console.link} →
             </Link>
           </div>
-          <ConsolePreview tabs={t.console.tabs} />
+          <ConsolePreview lang={lang} tabs={t.console.tabs} />
         </section>
 
         <section className="lp-section lp-wrap" aria-labelledby="lp-features">

@@ -7,6 +7,12 @@ import { Callout } from "fumadocs-ui/components/callout";
 
 ## Runtime shape
 
+<DocDiagram
+  kind="runtime-modes"
+  lang="en"
+  caption="Official distribution modes: the container image bundles PG 14–19 clients and the PG 18 verifier; standalone binaries fit bare-metal hosts without Docker."
+/>
+
 One Go binary with the console embedded, plus two external runtime dependencies (age ships as a Go library):
 
 | Dependency | Purpose | Version |
@@ -38,6 +44,13 @@ postgresql@17` plus the keg-only bin directory in `PATH` on macOS;
 `postgresql-client-17` on Debian/Ubuntu; client major must be ≥ the source
 major). systemd example and upgrade steps: the standalone-binary section of
 [docs/deployment.md](https://github.com/web-casa/supacove/blob/main/docs/deployment.md).
+
+<DocShot
+  src="/screenshots/en/bootstrap.png"
+  alt="SupaCove first-run administrator bootstrap screen"
+  url="https://backup.example.com/"
+  caption="After first startup, claim the instance in the embedded console using the one-time token printed by supacove bootstrap."
+/>
 
 ## Build the image locally (optional)
 

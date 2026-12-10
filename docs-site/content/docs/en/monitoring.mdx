@@ -9,6 +9,12 @@ description: /metrics semantics, dashboard denominators, alerting suggestions
 session credentials) and answers with `Cache-Control: no-store`. Unauthenticated
 requests receive a 401 JSON error.
 
+<DocDiagram
+  kind="monitoring-flow"
+  lang="en"
+  caption="SupaCove /metrics scrape and alerting pipeline: low-cardinality gauges feed Prometheus, Grafana and three core alert rules."
+/>
+
 ## Families
 
 All families are also served under their pre-rename `supabackup_*` names as equal-valued deprecated aliases during the transition (removed two tagged releases after the rename); switch scrapers to `supacove_*`. Exception: the pre-Phase-7 shortcut gauges `supabackup_jobs_succeeded` / `supabackup_jobs_failed` exist under their legacy names only — query `supacove_jobs{status="succeeded"}` / `{status="failed"}` instead.
@@ -29,6 +35,13 @@ Labels carry only low-cardinality values (states, database names, collector
 names) — never job IDs, hosts or credentials.
 
 ## Console statistics denominators
+
+<DocShot
+  src="/screenshots/en/health-summary.png"
+  alt="SupaCove console top health summary and protection status counters"
+  url="https://backup.example.com/#overview"
+  caption="The top health summary surfaces protected, expired, never-backed-up and paused counts alongside the live per-database vitals strip."
+/>
 
 - **Export success rate**: over jobs that began executing, those whose export
   completed (including "export fine, upload failed"); jobs canceled while

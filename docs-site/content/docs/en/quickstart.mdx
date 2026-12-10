@@ -70,6 +70,13 @@ Use "Register your first database", pick a platform (or self-hosted) and paste
 the connection string or fill the fields. The string is connection-tested
 before saving, stored encrypted, and never shown again.
 
+<DocShot
+  src="/screenshots/en/register-database.png"
+  alt="SupaCove add database guided form"
+  url="https://backup.example.com/#overview"
+  caption="Guided database registration for Supabase, Neon, Railway and self-hosted PostgreSQL with instant pre-flight checks"
+/>
+
 Back in the overview, press "Back up now". The task appears under Recent
 backups; on success you can download the **recovery kit** and the ciphertext.
 
@@ -81,6 +88,15 @@ backups; on success you can download the **recovery kit** and the ciphertext.
 />
 
 ## 5. Prove the restore (strongly recommended once)
+
+Download the generated recovery kit and ciphertext from the console's **Backups** view, then rehearse a real restore onto a fresh database:
+
+<DocShot
+  src="/screenshots/en/backups-history.png"
+  alt="SupaCove backups view with Recovery kit and ciphertext downloads"
+  url="https://backup.example.com/#backups"
+  caption="Verify the succeeded and restore-verified badges, then click Recovery kit and Download (bucket) to rehearse an offline restore"
+/>
 
 ```bash
 AGE_IDENTITY_FILE=$PWD/identity.txt \

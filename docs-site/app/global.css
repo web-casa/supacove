@@ -661,3 +661,384 @@ div.prose {
   line-height: 1.55;
   text-align: center;
 }
+
+/* ---- Native HTML/SVG technical diagrams (docs) --------------------------- */
+
+.sb-diag {
+  margin: 1.75rem 0 2rem;
+}
+
+.sb-diag-card {
+  overflow: hidden;
+  border: 1px solid var(--sb-hairline-strong);
+  border-radius: 14px;
+  background:
+    linear-gradient(155deg, var(--sb-signal-soft), transparent 45%),
+    var(--color-fd-card);
+  box-shadow: var(--sb-shadow);
+}
+
+.sb-diag-inner {
+  display: grid;
+  gap: 1rem;
+  padding: 1.15rem 1.25rem 1.25rem;
+}
+
+.sb-diag-kicker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem 0.75rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--sb-hairline);
+}
+
+.sb-diag-kicker > span {
+  color: var(--sb-signal);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
+.sb-diag-kicker > code {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--color-fd-muted-foreground);
+  font-size: 0.74rem;
+}
+
+.sb-diag-flow4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.65rem;
+  align-items: stretch;
+}
+
+.sb-diag-flow3 {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 0.65rem;
+  align-items: center;
+}
+
+.sb-diag-step-wrap {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.sb-diag-node {
+  display: grid;
+  gap: 0.32rem;
+  align-content: start;
+  width: 100%;
+  height: 100%;
+  padding: 0.85rem 0.9rem;
+  border: 1px solid var(--sb-hairline);
+  border-radius: 10px;
+  background: var(--color-fd-background);
+}
+
+.sb-diag-node[data-ok="true"] {
+  border-color: color-mix(in srgb, var(--color-fd-success) 38%, transparent);
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--color-fd-success) 7%, transparent), transparent 65%),
+    var(--color-fd-background);
+}
+
+.sb-diag-node-accent {
+  border-color: color-mix(in srgb, var(--sb-signal) 38%, transparent);
+  background:
+    linear-gradient(180deg, var(--sb-signal-soft), transparent 70%),
+    var(--color-fd-background);
+}
+
+.sb-diag-node-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+}
+
+.sb-diag-num {
+  color: var(--sb-signal);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.sb-diag-ico {
+  color: var(--sb-signal);
+  flex: none;
+}
+
+.sb-diag-ok-ico {
+  color: var(--color-fd-success);
+  flex: none;
+}
+
+.sb-diag-err-ico {
+  color: var(--color-fd-error);
+  flex: none;
+}
+
+.sb-diag-arrow {
+  color: var(--color-fd-muted-foreground);
+  flex: none;
+}
+
+.sb-diag-node strong,
+.sb-diag-subcard strong,
+.sb-diag-card-col strong,
+.sb-diag-mini strong {
+  color: var(--color-fd-foreground);
+  font-size: 0.85rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.sb-diag-node > code,
+.sb-diag-code-line,
+.sb-diag-mini code {
+  display: inline-block;
+  width: fit-content;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  padding: 0.14rem 0.42rem;
+  border: 1px solid var(--sb-hairline);
+  border-radius: 6px;
+  background: var(--color-fd-card);
+  color: var(--sb-signal);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+}
+
+.sb-diag-node p,
+.sb-diag-subcard p,
+.sb-diag-card-col p {
+  margin: 0;
+  color: var(--color-fd-muted-foreground);
+  font-size: 0.78rem;
+  line-height: 1.55;
+}
+
+.sb-diag-pill {
+  padding: 0.12rem 0.48rem;
+  border: 1px solid var(--sb-hairline-strong);
+  border-radius: 999px;
+  color: var(--color-fd-muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  white-space: nowrap;
+}
+
+.sb-diag-pill-ok {
+  border-color: color-mix(in srgb, var(--color-fd-success) 38%, transparent);
+  background: color-mix(in srgb, var(--color-fd-success) 10%, transparent);
+  color: var(--color-fd-success);
+}
+
+.sb-diag-pill-err {
+  border-color: color-mix(in srgb, var(--color-fd-error) 38%, transparent);
+  background: color-mix(in srgb, var(--color-fd-error) 10%, transparent);
+  color: var(--color-fd-error);
+}
+
+.sb-diag-branch2,
+.sb-diag-grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.sb-diag-grid3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.sb-diag-subcard,
+.sb-diag-card-col {
+  display: grid;
+  gap: 0.45rem;
+  align-content: start;
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--sb-hairline);
+  border-radius: 10px;
+  background: var(--color-fd-background);
+}
+
+.sb-diag-subcard[data-tone="err"],
+.sb-diag-card-col[data-tone="err"] {
+  border-color: color-mix(in srgb, var(--color-fd-error) 35%, transparent);
+}
+
+.sb-diag-subcard[data-tone="warn"] {
+  border-color: color-mix(in srgb, var(--color-fd-warning) 35%, transparent);
+}
+
+.sb-diag-subcard[data-tone="sig"] {
+  border-color: color-mix(in srgb, var(--sb-signal) 35%, transparent);
+}
+
+.sb-diag-card-col[data-tone="ok"] {
+  border-color: color-mix(in srgb, var(--color-fd-success) 35%, transparent);
+}
+
+.sb-diag-state {
+  width: fit-content;
+  padding: 0.14rem 0.5rem;
+  border: 1px solid var(--sb-hairline-strong);
+  border-radius: 999px;
+  background: var(--color-fd-card);
+  color: var(--sb-signal);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.sb-diag-subcard[data-tone="err"] .sb-diag-state {
+  color: var(--color-fd-error);
+}
+
+.sb-diag-subcard[data-tone="warn"] .sb-diag-state {
+  color: var(--color-fd-warning);
+}
+
+.sb-diag-list {
+  display: grid;
+  gap: 0.4rem;
+  margin: 0.25rem 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.79rem;
+  color: var(--color-fd-muted-foreground);
+}
+
+.sb-diag-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.45rem;
+  margin: 0;
+  line-height: 1.45;
+}
+
+.sb-diag-list li svg {
+  margin-top: 0.2rem;
+}
+
+.sb-diag-steps-inline {
+  display: grid;
+  gap: 0.4rem;
+  margin: 0.2rem 0 0;
+  padding-inline-start: 1.15rem;
+  color: var(--color-fd-muted-foreground);
+  font-size: 0.79rem;
+  line-height: 1.5;
+}
+
+.sb-diag-steps-inline li {
+  margin: 0;
+}
+
+.sb-diag-restore {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) auto minmax(0, 1.15fr) auto minmax(0, 1fr);
+  gap: 0.65rem;
+  align-items: center;
+}
+
+.sb-diag-restore-in {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.sb-diag-mini {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.65rem 0.8rem;
+  border: 1px solid var(--sb-hairline);
+  border-radius: 9px;
+  background: var(--color-fd-background);
+}
+
+.sb-diag-mini > div {
+  display: grid;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.sb-diag-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.sb-diag-var {
+  padding: 0.16rem 0.46rem;
+  border: 1px solid color-mix(in srgb, var(--sb-signal) 30%, transparent);
+  border-radius: 6px;
+  background: var(--sb-signal-soft);
+  color: var(--sb-signal);
+  font-family: var(--font-mono);
+  font-size: 0.71rem;
+}
+
+.sb-diag-alerts {
+  display: grid;
+  gap: 0.45rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid var(--sb-hairline);
+}
+
+.sb-diag-alert-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem 0.75rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--sb-hairline);
+  border-radius: 8px;
+  background: var(--color-fd-background);
+  font-size: 0.78rem;
+}
+
+.sb-diag-alert-row code {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--color-fd-muted-foreground);
+  font-size: 0.72rem;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 54rem) {
+  .sb-diag-flow4,
+  .sb-diag-flow3,
+  .sb-diag-grid3,
+  .sb-diag-restore {
+    grid-template-columns: 1fr;
+  }
+
+  .sb-diag-step-wrap {
+    flex-direction: column;
+  }
+
+  .sb-diag-arrow {
+    transform: rotate(90deg);
+    margin: 0 auto;
+  }
+}
+
+@media (max-width: 42rem) {
+  .sb-diag-branch2,
+  .sb-diag-grid2 {
+    grid-template-columns: 1fr;
+  }
+}

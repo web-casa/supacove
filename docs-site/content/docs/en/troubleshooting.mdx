@@ -15,6 +15,13 @@ The console never shows the driver error (credential protection). Read the
 redacted line in the server log: `keyword_view` gives host:port/db
 (user, sslmode) — check reachability, credentials and TLS against it.
 
+<DocShot
+  src="/screenshots/en/db-connect-error.png"
+  alt="SupaCove redacted connection test failure banner during database registration"
+  url="https://backup.example.com/#overview"
+  caption="When a registration probe fails, the UI shows a redacted message and contextual hints (such as Docker localhost) without ever exposing credentials."
+/>
+
 ## Supabase/Neon backups fail
 
 Split by error class first. `network` → check reachability and pooled
@@ -23,6 +30,13 @@ contain `-pooler`; the pre-flight and registration warnings exist exactly for
 this). `client_version` is unrelated to pooling — it means no matching pg_dump
 was found or clients are missing; fix it by installing the matching
 postgresql-client major version. Changing host or port does not help.
+
+<DocShot
+  src="/screenshots/en/backup-error-detail.png"
+  alt="SupaCove failed backup task showing error class badge and remediation guidance"
+  url="https://backup.example.com/#backups"
+  caption="Failed backups never look like success — each row expands its error class, sanitized reason and actionable first troubleshooting step."
+/>
 
 ## An interrupted job never resumed
 

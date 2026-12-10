@@ -7,6 +7,12 @@ import { Callout } from "fumadocs-ui/components/callout";
 
 ## 任务状态
 
+<DocDiagram
+  kind="state-machine"
+  lang="zh"
+  caption="任务生命周期与正交恢复验证状态机：失败附带 8 类错误码，停机中断由启动续传自动收敛。"
+/>
+
 | 状态 | 含义 |
 |---|---|
 | `pending` | 已入队 |
@@ -35,6 +41,13 @@ import { Callout } from "fumadocs-ui/components/callout";
 `storage_upload`（远端上传/回读失败，本地密文保留）、`verification`（导出完整性校验）、
 `unknown`（兜底分类）。
 失败行会展示该类对应的排查第一步。
+
+<DocShot
+  src="/screenshots/zh/backup-error-detail.png"
+  alt="SupaCove 备份失败任务展示错误类别标签与脱敏排查建议"
+  url="https://backup.example.com/#backups"
+  caption="真实失败任务示例：行内直接展开「如何修复」面板、错误类别标签与已脱敏的底层报错"
+/>
 
 ## 下载形态
 

@@ -75,3 +75,10 @@ CockroachDB 不是 PostgreSQL：它只支持纯文本格式的仅结构导出，
 注册返回 422 时，界面只给出固定文案（“连接测试失败——请检查主机、端口、凭据和
 TLS 模式”），不回显底层驱动错误——这是有意的凭据保护。排查请用服务器日志中
 **已脱敏**的详情行。
+
+<DocShot
+  src="/screenshots/zh/db-connect-error.png"
+  alt="SupaCove 注册数据库时连接测试失败的脱敏错误提示"
+  url="https://backup.example.com/#overview"
+  caption="连接测试失败时只展示脱敏提示与常见网络提醒（如 Docker 容器内 localhost 指向容器自身），不回显密码与底层驱动栈"
+/>

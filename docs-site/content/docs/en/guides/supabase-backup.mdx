@@ -86,6 +86,13 @@ need their own backup.
     straight away, and the server runs a real connection test before it
     saves anything. The string is stored encrypted and is never shown again.
 
+    <DocShot
+      src="/screenshots/en/supabase-register.png"
+      alt="SupaCove registering a Supabase Session Pooler 5432 URI with pre-flight pass"
+      url="https://backup.example.com/#overview"
+      caption="Pasting a Supabase Session pooler URI (port 5432 + sslmode=require) passes pre-flight immediately alongside the built-in Supabase checklist."
+    />
+
     Details: [Registering databases](/docs/databases).
   </Step>
   <Step>
@@ -136,6 +143,13 @@ to fail.
 ### Run the kit
 
 Download the recovery kit and the ciphertext for the job, then:
+
+<DocShot
+  src="/screenshots/en/backups-history.png"
+  alt="Downloading a Supabase backup recovery kit and ciphertext from SupaCove"
+  url="https://backup.example.com/#backups"
+  caption="Download the self-contained Recovery kit and ciphertext directly from the Backups view once the run is succeeded and committed."
+/>
 
 ```bash
 export PGPASSWORD='<superuser password>'

@@ -13,12 +13,26 @@ description: 高频问题速查：登录、池化、池、时区、暂存与验�
 界面不显示底层驱动错误（凭据保护）。看服务器日志的脱敏行：
 `keyword_view` 给出 host:port/db(user, sslmode)，据此逐项核对连通性/凭据/TLS。
 
+<DocShot
+  src="/screenshots/zh/db-connect-error.png"
+  alt="SupaCove 注册数据库时连接测试失败的脱敏错误提示"
+  url="https://backup.example.com/#overview"
+  caption="注册连接测试失败时，控制台仅返回脱敏提示并给出容器内 localhost 等常见避坑提醒，不会泄露底层连接凭据。"
+/>
+
 ## Supabase/Neon 备份失败
 
 先按错误类分流：`network` 查连通性/池化端点（Supabase 用 5432 而非 6543；Neon 主机名
 不能含 `-pooler`，预检警告即为此设）；`client_version` 与池化无关——它是**找不到匹配
 版本的 pg_dump 或缺少客户端**，处理办法是升级/安装对应主版本的 postgresql-client，
 换主机端口无济于事。
+
+<DocShot
+  src="/screenshots/zh/backup-error-detail.png"
+  alt="SupaCove 备份失败任务展示错误类别标签与脱敏修复建议"
+  url="https://backup.example.com/#backups"
+  caption="失败的备份任务绝不伪装成功，会在任务行下直接展开错误类别标签、已脱敏错误原因与第一步排查建议。"
+/>
 
 ## 任务 interrupted 后没有续传
 

@@ -30,6 +30,13 @@ description: 三种事件、outbox 重试语义与投递日志
 
 ## 测试与排查
 
+<DocShot
+  src="/screenshots/zh/webhook-create.png"
+  alt="SupaCove 添加 Webhook 表单（订阅事件勾选与新建前测试此 URL）"
+  url="https://backup.example.com/#notifications"
+  caption="新建 Webhook 时可按需勾选 backup_failed / backup_expired / verification_failed 事件，并在保存前先点击「测试此 URL」"
+/>
+
 - **URL 静态加密与脱敏**：webhook URL 在 SQLite 中使用主密钥加密保存（`enc:v1:`），API 与控制台仅展示 `scheme://host/***`，防止携带 token 的 Webhook 地址在界面或日志中泄露。
 - **“发送测试”**：支持在新建前测试，也支持对**已保存目标**直接点击“发送测试”（`POST /api/webhooks/{id}/test`，不经过 outbox），即时返回送达结果与错误类别。
 - **“投递日志”**：显示每条通知的状态、`attempts`（累计**失败轮数**，成功不计数，不等于

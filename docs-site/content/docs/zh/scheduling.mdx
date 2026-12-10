@@ -17,10 +17,10 @@ import { Callout } from "fumadocs-ui/components/callout";
 - **首次启用与修改**：新建或修改 Cron 计划时，游标会锚定到当前时间（`now`），从下一个匹配的 cron 时刻开始触发，不再在保存后的首个 tick 立刻突击备份；需要马上备份请点“立即备份”。
 
 <DocShot
-  src="/screenshots/zh/schedule-heartbeat.png"
-  alt="SupaCove 计划与心跳配置抽屉"
+  src="/screenshots/zh/schedule-form.png"
+  alt="SupaCove 单库定时计划配置表单（Cron、IANA 时区、新鲜度阈值与暂停开关）"
   url="https://backup.example.com/#overview"
-  caption="单库计划与心跳抽屉：Cron 表达式、IANA 时区、新鲜度阈值与脱敏展示的心跳 URL"
+  caption="单库定时计划表单：配置五段 Cron 表达式、IANA 时区、新鲜度阈值与一键暂停开关"
 />
 
 到期且该库已有任务在排队/运行时会跳过本轮（单库单并发），日志说明游标未推进、

@@ -34,6 +34,13 @@ Each event is delivered to every matching webhook as one JSON POST each, with
 
 ## Testing and diagnosing
 
+<DocShot
+  src="/screenshots/en/webhook-create.png"
+  alt="SupaCove add webhook form with event checkboxes and pre-save test button"
+  url="https://backup.example.com/#notifications"
+  caption="Add webhook form: subscribe to backup_failed, backup_expired and verification_failed events and test delivery before saving"
+/>
+
 - **Encryption at rest & redaction**: webhook URLs are encrypted in SQLite with
   the master secret (`enc:v1:`); the API and console only return
   `scheme://host/***` so secret webhook tokens never appear in responses or logs.

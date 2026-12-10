@@ -8,6 +8,15 @@ import { Step, Steps } from "fumadocs-ui/components/steps";
 
 ## 常规恢复：恢复套件
 
+在控制台「备份」页中，每条成功的备份记录右侧都提供 **恢复套件** 与 **下载（桶）** 入口，可直接拉取自包含的 `restore-jobN.sh` 脚本与密文：
+
+<DocShot
+  src="/screenshots/zh/backups-history.png"
+  alt="在 SupaCove 控制台备份列表下载恢复套件与远端密文"
+  url="https://backup.example.com/#backups"
+  caption="每条已成功并上传远端的备份均可在控制台直接下载恢复套件脚本（restore-jobN.sh）与 S3 密文文件。"
+/>
+
 ```bash
 AGE_IDENTITY_FILE=/path/identity.txt \
 PGPASSWORD='<目标库密码>' \
@@ -41,6 +50,12 @@ manifest 的 `backupId` 是实例内标识（`job-N`），不是桶内对象键�
 </Callout>
 
 ## 独立恢复：不依赖本实例
+
+<DocDiagram
+  kind="standalone-restore"
+  lang="zh"
+  caption="灾难恢复路径完全独立于 SupaCove 实例与 SQLite 元数据库：只需 S3 密文、离线 age 私钥与恢复套件即可恢复到任意全新 PostgreSQL。"
+/>
 
 实例完全丢失时，恢复只需要：
 

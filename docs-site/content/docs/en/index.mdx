@@ -47,6 +47,12 @@ identifiers in these docs are shown exactly as the software expects them.
 
 ## The pipeline
 
+<DocDiagram
+  kind="pipeline"
+  lang="en"
+  caption="SupaCove pipeline: dump, post-quantum stream encryption, atomic staging and remote verification form the core path, with restore verification and notifications decoupled."
+/>
+
 ```text
 source pg_dump --format=custom
   → age stream encryption (ML-KEM-768 + X25519 post-quantum hybrid default; X25519 compatible; ChaCha20-Poly1305)
@@ -62,6 +68,13 @@ The single-page console is embedded in the binary and ships in Chinese and
 English; the UI language also drives API-side messages via `Accept-Language`.
 Sessions use cookies plus double-submit CSRF; production deployments must sit
 behind TLS.
+
+<DocShot
+  src="/screenshots/en/overview.png"
+  alt="SupaCove embedded web console overview screen"
+  url="https://backup.example.com/#overview"
+  caption="Embedded web console overview: live fleet health and vitals above, per-database schedules, remote commits and restore verification badges below."
+/>
 
 ## Next
 

@@ -34,6 +34,12 @@ Aiven、Prisma Postgres、TigerData、Miget、Render 以及任意自托管 Postg
 
 ## 备份流水线
 
+<DocDiagram
+  kind="pipeline"
+  lang="zh"
+  caption="SupaCove 备份流水线：导出、后量子流式加密、原子暂存与远端校验构成核心主链，恢复验证与通知正交解耦。"
+/>
+
 ```text
 源库 pg_dump --format=custom
   → age 流式加密（默认 ML-KEM-768 + X25519 后量子混合，兼容 X25519；ChaCha20-Poly1305）
@@ -48,6 +54,13 @@ Aiven、Prisma Postgres、TigerData、Miget、Render 以及任意自托管 Postg
 单页控制台内嵌在二进制中，支持中文/英文切换（`Accept-Language` 与界面语言一致，
 API 的校验错误、排查建议也会跟随界面语言）。登录采用会话 cookie + CSRF 双提交；
 生产部署必须位于 HTTPS 反代之后。
+
+<DocShot
+  src="/screenshots/zh/overview.png"
+  alt="SupaCove 内嵌中文 Web 控制台总览界面"
+  url="https://backup.example.com/#overview"
+  caption="内嵌控制台总览：顶部实时展示保护健康度与心跳波形，下方集中管理数据库、定时计划、远端状态与恢复验证结果。"
+/>
 
 ## 下一步
 

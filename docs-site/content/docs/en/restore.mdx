@@ -8,6 +8,15 @@ import { Step, Steps } from "fumadocs-ui/components/steps";
 
 ## Routine restore: the recovery kit
 
+In the console's **Backups** view, every succeeded run exposes direct **Recovery kit** and **Download (bucket)** buttons so you can fetch the self-contained `restore-jobN.sh` script and ciphertext archive in one click:
+
+<DocShot
+  src="/screenshots/en/backups-history.png"
+  alt="Downloading a recovery kit and ciphertext from the SupaCove backups view"
+  url="https://backup.example.com/#backups"
+  caption="Every succeeded backup exposes one-click Recovery kit (restore-jobN.sh) and bucket ciphertext downloads alongside its verification status."
+/>
+
 ```bash
 AGE_IDENTITY_FILE=/path/identity.txt \
 PGPASSWORD='<target db password>' \
@@ -50,6 +59,12 @@ or `supabase` overrides a kit's default. Walkthrough:
 </Callout>
 
 ## Standalone restore: without this instance
+
+<DocDiagram
+  kind="standalone-restore"
+  lang="en"
+  caption="Disaster recovery never depends on a running SupaCove instance or SQLite database: S3 ciphertext, offline age identity and restore.sh restore onto any fresh PostgreSQL server."
+/>
 
 If the instance is gone entirely, recovery needs exactly:
 

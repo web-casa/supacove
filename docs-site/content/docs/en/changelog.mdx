@@ -9,6 +9,13 @@ This page summarizes notable SupaCove releases and upcoming changes; the full te
 
 ## v0.3.0 (2026-12-10)
 
+<DocShot
+  src="/screenshots/en/overview.png"
+  alt="SupaCove v0.3.0 console overview with PQC encryption, PG 18 restore verification and PGSTY Silo"
+  url="https://backup.example.com/#overview"
+  caption="SupaCove v0.3.0 console running ML-KEM-768 + X25519 hybrid encryption, embedded PG 18 restore verification and PGSTY Silo storage."
+/>
+
 ### Added
 - **Post-quantum hybrid encryption (`ML-KEM-768 + X25519`)**: upgraded embedded `filippo.io/age` to `v1.4.0`. `supacove age init` now defaults to FIPS 203 hybrid keys (`age1pq1…` / `AGE-SECRET-KEY-PQ-1…`) while staying 100% compatible with existing classic X25519 keys (`age1…`), and offers `--classic` for offline restore hosts pinned to `age < 1.3.0`.
   - Expanded OpenAPI `AgeRecipientRequest.recipient` limit to `4096` chars (non-breaking) to hold 1,959-char Bech32 PQ recipients.

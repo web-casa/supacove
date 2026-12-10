@@ -74,6 +74,13 @@ docker exec supacove /app/supacove age init > identity.txt
 在控制台“注册第一个数据库”中选择平台或“自托管/其他”，粘贴或分字段填写连接串。
 保存前会先做一次真实连接测试；连接串加密存储，之后不再显示。
 
+<DocShot
+  src="/screenshots/zh/register-database.png"
+  alt="SupaCove 添加数据库引导表单"
+  url="https://backup.example.com/#overview"
+  caption="支持 Supabase / Neon / Railway / 自托管快捷引导与连接串实时预检"
+/>
+
 回到总览，点该库的“立即备份”。任务在“近期任务”里显示状态；成功后可下载
 **恢复套件**（restore.sh）与密文工件。
 
@@ -85,6 +92,15 @@ docker exec supacove /app/supacove age init > identity.txt
 />
 
 ## 5. 验证恢复（强烈建议做一次）
+
+在控制台「备份」页下载刚生成的恢复套件与密文，然后在恢复主机上执行一次真实还原：
+
+<DocShot
+  src="/screenshots/zh/backups-history.png"
+  alt="SupaCove 备份记录页下载恢复套件与密文"
+  url="https://backup.example.com/#backups"
+  caption="在「备份」页确认备份成功与验证徽章，点击右侧「恢复套件」与「下载（桶）」即可演练离线恢复"
+/>
 
 ```bash
 AGE_IDENTITY_FILE=$PWD/identity.txt \
