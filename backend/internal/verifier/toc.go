@@ -330,13 +330,24 @@ func (p *ParsedTOC) indexEntry(e TOCEntry) {
 			p.Extensions[e.Tag] = struct{}{}
 		}
 	case "LARGE OBJECT", "BLOB METADATA":
-		// PG <=15 emits one "LARGE OBJECT" entry per LO; PG 16+ batches up to
-		// 1000 LOs per "BLOB METADATA" group (e.g. "16618..16667"). Counting 1
-		// per group establishes a safe non-zero lower bound even when OID ranges
-		// contain gaps from deleted LOs.
+		// PG <=15 emits one "LARGE OBJECT"/"BLOB" (TableOID 2613) per LO; PG 16+
+		// batches up to 1000 LOs per "BLOB METADATA" group (e.g. "16618..16667").
+		// Counting 1 per metadata entry establishes a safe non-zero lower bound
+		// even when OID ranges contain gaps from deleted LOs.
 		p.largeObjMeta++
 		p.Blobs = max(p.largeObjMeta, p.blobData)
-	case "BLOB", "BLOBS", "BLOB DATA":
+	case "BLOB":
+		// In real pg_dump, "BLOB" with TableOID=2613 (pg_largeobject_metadata) is
+		// a metadata entry paired with a "BLOBS" (TableOID=0) data entry; only
+		// count TableOID==0 as data so a single-LO PG 16-19 dump (BLOB + BLOBS)
+		// is never double-counted as 2 blobs.
+		if e.TableOID != 0 {
+			p.largeObjMeta++
+		} else {
+			p.blobData++
+		}
+		p.Blobs = max(p.largeObjMeta, p.blobData)
+	case "BLOBS", "BLOB DATA":
 		p.blobData++
 		p.Blobs = max(p.largeObjMeta, p.blobData)
 	}

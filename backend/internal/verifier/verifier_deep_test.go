@@ -255,6 +255,22 @@ func TestParseTOCPG16GroupedBlobsAndExtraDescriptors(t *testing.T) {
 	if p.Blobs != 1 {
 		t.Fatalf("blobs = %d, want 1 (lower bound for 1 grouped BLOB METADATA/BLOBS batch)", p.Blobs)
 	}
+
+	// Single-LO PG 16-19 archive emits BLOB (TableOID=2613) + BLOBS (TableOID=0):
+	// must count as 1, never double-counted as 2.
+	singleLO := `;
+; Archive created at 2026-12-11 15:28:00 UTC
+;
+10; 2613 16384 BLOB - 16384 postgres
+11; 0 0 BLOBS - BLOBS postgres
+`
+	pSingle := ParseTOC(singleLO)
+	if !pSingle.Parsed {
+		t.Fatalf("single-LO PG 19 TOC failed to parse: %s", pSingle.ParseWarning)
+	}
+	if pSingle.Blobs != 1 {
+		t.Fatalf("single-LO PG 19 blobs = %d, want 1", pSingle.Blobs)
+	}
 }
 
 func TestExternalEnvSSLRootCAOnlyForVerifyModes(t *testing.T) {
