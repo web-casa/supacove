@@ -12,7 +12,7 @@
 ARG GO_VERSION=1.27.4
 ARG PG_VERIFY_MAJOR=19
 
-FROM node:22-bookworm-slim AS frontend
+FROM node:26-bookworm-slim AS frontend
 WORKDIR /src
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-fund --no-audit
