@@ -101,6 +101,17 @@ SupaCove natively supports these standard libpq URI capabilities (up to `2048` b
 - **Read-replica routing (`target_session_attrs`)**: accepts `any`, `read-write`, `read-only`, `primary`, `standby`, and `prefer-standby`, allowing scheduled dumps to offload onto replicas (external verification targets explicitly reject `read-only`, `standby`, and `prefer-standby`).
 - **Multi-host HA URIs**: accepts up to 8 comma-separated hosts (including bracketed `[IPv6]:port`, e.g. `postgresql://user:pass@pg1.internal:5432,pg2.internal:5432/app?sslmode=require&target_session_attrs=prefer-standby`). Every host is independently validated through `netguard` SSRF checks and pinned by hostname (fail-closed) so TLS SNI and `verify-full` stay intact across failovers.
 
+## Per-database verification routing & custom read-only SQL checks
+
+Click the shield icon on any database row (or call `GET/PUT /api/databases/{id}/verify-config` and `/verify-checks`) to choose the restore verification route (`auto` / `embedded` / `external` bound to a target) and configure up to 20 read-only SQL assertions (`truthy` / `non_empty` / `zero_rows`) executed inside a hardened `NOSUPERUSER` `READ ONLY` sandbox.
+
+<DocShot
+  src="/screenshots/en/verify-checks.png"
+  alt="SupaCove per-database verification routing and custom read-only SQL assertions drawer"
+  url="https://backup.example.com/#overview"
+  caption="Per-database verification configuration: switch between auto, embedded, or external verification targets and manage read-only SQL checks"
+/>
+
 ## Reading a failed registration
 
 A 422 shows only the fixed message ("connection test failed — verify host,

@@ -402,6 +402,39 @@ func FilterSupabaseTOC(parsed *ParsedTOC, raw string) (filtered string, skipped 
 	return out.String(), skipped
 }
 
+// FilterPublicSchemaTOC omits `SCHEMA - public` from a `pg_restore --use-list`
+// TOC. When `pg_dump --schema=public` is used, pg_dump explicitly emits
+// `CREATE SCHEMA public;`, which fails under `pg_restore --exit-on-error`
+// against a freshly created database that already inherits `public` from
+// template1. ACL and COMMENT entries on `public` are unaffected.
+func FilterPublicSchemaTOC(parsed *ParsedTOC, raw string) (filtered string, skipped int) {
+	if parsed == nil || !parsed.Parsed {
+		return raw, 0
+	}
+	dropIDs := make(map[int]struct{})
+	for _, e := range parsed.Entries {
+		if e.Desc == "SCHEMA" && e.Schema == "-" && e.Tag == "public" {
+			dropIDs[e.DumpID] = struct{}{}
+		}
+	}
+	if len(dropIDs) == 0 {
+		return raw, 0
+	}
+	var out strings.Builder
+	for rawLine := range strings.SplitSeq(raw, "\n") {
+		line := strings.TrimRight(rawLine, "\r")
+		if e, ok := parseTOCLine(line); ok {
+			if _, drop := dropIDs[e.DumpID]; drop {
+				skipped++
+				continue
+			}
+		}
+		out.WriteString(line)
+		out.WriteByte('\n')
+	}
+	return out.String(), skipped
+}
+
 // FilterRestoreTOC strips potentially dangerous DDL-hook TOC entries
 // (`EVENT TRIGGER` and `SHELL`) from every restore (Pi Review P0-1: preventing
 // archive-supplied event triggers from executing as superuser during pg_restore

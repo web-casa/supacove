@@ -178,6 +178,17 @@ SUPACOVE_APPLY_GLOBALS=1 \
     backup-job42.dir.tar.age backup-job42.globals.sql.age
 ```
 
-The script verifies `GLOBALS_SHA256`, refuses if the target cluster already contains non-system roles unless `SUPACOVE_GLOBALS_FORCE=1` is set, and strips `CREATE TABLESPACE` statements by default unless `SUPACOVE_APPLY_TABLESPACES=1` is explicitly enabled.
+The script verifies `GLOBALS_SHA256`, checks whether the target cluster already contains non-system roles (refusing unless `SUPACOVE_GLOBALS_FORCE=1`), and applies a statement-level SQL filter that automatically skips `CREATE ROLE` and `ALTER ROLE ... WITH` for target bootstrap/current admin roles (`oid = 10`, `postgres`, `current_user`) so fresh clusters never fail with `role already exists` and active session credentials are never overwritten mid-restore (while preserving multiline string literals intact). With `SUPACOVE_GLOBALS_FORCE=1`, `CREATE ROLE` lines for existing roles are also skipped idempotently. Tablespace statements are skipped by default so missing host directories do not abort recovery (set `SUPACOVE_APPLY_TABLESPACES=1` to apply them).
+
+## External verification targets
+
+For databases requiring extensions outside the default embedded PostgreSQL 19 build (such as TimescaleDB or PostGIS) or to offload large parallel restore verifications onto a dedicated verification host, register reusable PostgreSQL 13+ targets under **Storage → External verification instances** (`/api/verify-targets`):
+
+<DocShot
+  src="/screenshots/en/verify-targets.png"
+  alt="SupaCove external PostgreSQL verification targets management panel"
+  url="https://backup.example.com/#storage"
+  caption="External verification targets panel: displays detected PostgreSQL version, superuser capability, and available extensions with explicit data-copy acknowledgement and anti-self-target guards"
+/>
 
 

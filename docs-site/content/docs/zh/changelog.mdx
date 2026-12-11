@@ -7,6 +7,18 @@ import { Callout } from "fumadocs-ui/components/callout";
 
 本页汇总 SupaCove 的关键版本演进与即将发布的变更；完整技术明细见仓库根目录 `CHANGELOG.md`。
 
+## v0.5.3（2026-12-12）
+
+### 问题修复
+- **离线 `restore.sh` 伴生 Globals 语句级 SQL 过滤加固**：将 `SUPACOVE_APPLY_GLOBALS=1` 过滤升级为 POSIX `awk` SQL 语句词法解析器，确保带 ` WITH ` 或换行的引号管理角色无法绕过保护、多行字符串字面量（如多行 `COMMENT ON ROLE`）不被破坏，并将系统角色排除由 `NOT LIKE 'pg_%'` 改为 `left(rolname, 3) <> 'pg_'` 以正确识别 `pgadmin` 等普通角色。
+- **`dumper` 子进程 `HOME` 隔离**：当连接模式为 `sslmode=require`（或显式配置 `SB_PG_SSLROOTCERT`）时将 `pg_dump` / `pg_dumpall` 子进程的 `HOME` 隔离到私有 `0700` 目录，彻底防止宿主机 `~/.postgresql/root.crt` 静默升级 `sslmode=require` 为 `verify-ca`。
+- **`includeSchemas: ["public"]` 备份自动恢复校验修复**：在内置与外置恢复校验中自动剔除冗余的 `SCHEMA - public`（`CREATE SCHEMA public;`）TOC 条目，保留 `public` 权限与注释，避免在全新 `template1` 验证库上撞 `schema "public" already exists`。
+
+### 文档与截图
+- 补齐 `v0.5.x` 4 组中英文控制台新截图（单库备份选项、验证路由与 SQL 断言、外置验证目标管理、深度恢复校验报告抽屉），并刷新总览与备份历史截图。
+
+---
+
 ## v0.5.2（2026-12-11）
 
 ### 问题修复

@@ -31,7 +31,16 @@ import { Callout } from "fumadocs-ui/components/callout";
   src="/screenshots/zh/backups-history.png"
   alt="SupaCove 近期备份与恢复验证记录页面"
   url="https://backup.example.com/#backups"
-  caption="近期备份记录：清晰区分成功、已恢复验证与远端已提交状态，支持直接下载恢复套件与密文"
+  caption="近期备份记录：清晰区分成功、已恢复验证与远端已提交状态，支持直接下载恢复套件、伴生全局对象与密文"
+/>
+
+点击任意已验证任务行的校验报告按钮，可展开表 / 行 / 对象级深度校验抽屉（`GET /api/tasks/{id}/verify-report`），逐表核对恢复行数、`data_excluded` 状态、索引健康度与自定义只读 SQL 断言结果：
+
+<DocShot
+  src="/screenshots/zh/verify-report-drawer.png"
+  alt="SupaCove 深度恢复校验报告抽屉：展示对象比对、逐表行数、data_excluded 与自定义 SQL 断言结果"
+  url="https://backup.example.com/#backups"
+  caption="深度恢复校验报告抽屉：逐项呈现 TOC 对象清单比对、逐表精确行数、排除数据表（data_excluded）与只读 SQL 业务断言通过明细"
 />
 
 ## 错误类与第一步排查
@@ -73,6 +82,13 @@ import { Callout } from "fumadocs-ui/components/callout";
   - `dumpJobs = 1`（默认）：维持零明文落盘的流式 `pg_dump -Fc | age`（`.dump.age`）。
   - `dumpJobs >= 2`：在独立 `dumpwork/`（`0700`，不占用密文暂存配额）执行 `pg_dump -Fd -j N`，随后流式打包标准 tar 直连 `age` 加密为单一 `.dir.tar.age` 并在结束后立即清除明文目录（含启动残留清扫）。
   - `restoreJobs`（1–8）用于自动恢复验证与恢复脚本（TimescaleDB 恢复自动回落 `--jobs=1`）。
+
+<DocShot
+  src="/screenshots/zh/backup-options.png"
+  alt="SupaCove 单库备份选项抽屉：Schema 过滤、排除大表数据、伴生全局对象与并行导出配置"
+  url="https://backup.example.com/#overview"
+  caption="单库备份选项抽屉：按库精细配置 includeSchemas / excludeSchemas / excludeTableData、伴生全局对象导出与并行 dumpJobs / restoreJobs"
+/>
 
 ## 并发与去重
 

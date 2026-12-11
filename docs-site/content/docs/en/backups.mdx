@@ -36,7 +36,16 @@ for multi-GB databases.
   src="/screenshots/en/backups-history.png"
   alt="SupaCove recent backups and restore verification screen"
   url="https://backup.example.com/#backups"
-  caption="Recent backups: independent succeeded, restore-verified and remote-committed badges with recovery kit and bucket downloads"
+  caption="Recent backups: independent succeeded, restore-verified and remote-committed badges with recovery kit, globals, and artifact downloads"
+/>
+
+Click the verification report button on any verified task row to expand the deep table/row/object verification drawer (`GET /api/tasks/{id}/verify-report`), showing TOC object counts, per-table rows, `data_excluded` status, index health, and custom read-only SQL assertion results:
+
+<DocShot
+  src="/screenshots/en/verify-report-drawer.png"
+  alt="SupaCove deep restore verification report drawer showing TOC object comparison, per-table rows, data_excluded status, and SQL checks"
+  url="https://backup.example.com/#backups"
+  caption="Deep restore verification drawer: archive TOC object cross-check, per-table row counts, data_excluded markers, and custom SQL assertion results"
 />
 
 ## Error classes and first steps
@@ -86,6 +95,13 @@ Click the options button on any database row (or call `GET/PUT /api/databases/{i
   - `dumpJobs = 1` (default): keeps zero-plaintext-on-disk streaming `pg_dump -Fc | age` (`.dump.age`).
   - `dumpJobs >= 2`: runs `pg_dump -Fd -j N` into an isolated `dumpwork/` directory (`0700`, outside the ciphertext staging quota), deterministically streams tar straight into `age` as a single `.dir.tar.age` artifact, and removes the ephemeral plaintext directory immediately (plus startup sweep).
   - `restoreJobs` (1–8) drives `pg_restore --jobs` during verification and recovery kits (TimescaleDB restores automatically stay at `1`).
+
+<DocShot
+  src="/screenshots/en/backup-options.png"
+  alt="SupaCove per-database backup options drawer showing schema filters, excludeTableData, companion globals, and parallel jobs"
+  url="https://backup.example.com/#overview"
+  caption="Per-database backup options drawer: configure schema filters, excludeTableData, companion cluster globals, and parallel dump/restore concurrency"
+/>
 
 ## Concurrency
 

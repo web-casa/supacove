@@ -433,11 +433,37 @@ async function main() {
       events: ["backup_expired"],
     });
 
-    // Run real backups + PQC encryption + Silo upload + embedded PG 18 restore verification!
+    // Configure v0.5.x features on saas-prod (schema/excludeTableData + companion globals + parallel -Fd + custom SQL checks)
+    // and register one external verification target so all new v0.5.x UI panels show rich, authentic live data.
+    const saasDb = createdDBs.find((d) => d.name === "saas-prod");
+    if (saasDb) {
+      await apiFetch(jar, "PUT", `/api/databases/${saasDb.id}/backup-options`, {
+        includeSchemas: ["public"],
+        excludeSchemas: [],
+        excludeTableData: ["public.audit_logs"],
+        includeGlobals: true,
+        dumpJobs: 2,
+        restoreJobs: 2,
+      });
+      await apiFetch(jar, "PUT", `/api/databases/${saasDb.id}/verify-checks`, {
+        checks: [
+          { name: "users_seeded", sql: "SELECT count(*) >= 250 FROM public.users", expect: "truthy" },
+          { name: "audit_logs_excluded", sql: "SELECT 1 FROM public.audit_logs LIMIT 1", expect: "zero_rows" },
+        ],
+      });
+    }
+    await apiFetch(jar, "POST", "/api/verify-targets", {
+      name: "pg17-verify-sandbox",
+      connectionUri: `postgres://postgres:DemoOnlyPassword2026@127.0.0.1:${PG_PORT}/postgres?sslmode=disable`,
+      acknowledgeDataCopy: true,
+      allowSameHost: true,
+    });
+
+    // Run real backups + PQC encryption + Silo upload + embedded PG 19 restore verification!
     for (const db of createdDBs) {
       const task = await apiFetch(jar, "POST", `/api/databases/${db.id}/backups`);
       const done = await waitForTaskVerified(jar, task.id);
-      console.log(`   backup db=${db.name} task=${done.id} size=${done.artifactSize}B verify=${done.verifyStatus} detail=${done.verifyDetail ?? ""}`);
+      console.log(`   backup db=${db.name} task=${done.id} fmt=${done.archiveFormat ?? "custom"} globals=${done.hasGlobals ?? false} size=${done.artifactSize}B verify=${done.verifyStatus} detail=${done.verifyDetail ?? ""}`);
     }
 
     // Sign into the web console in Playwright
@@ -538,6 +564,50 @@ async function main() {
       await page.waitForTimeout(200);
       await schedForm2.screenshot({ path: join(dir, "heartbeat-config.png") });
 
+      // 8b. Verify Checks & Routing Form (v0.5.x VerifyChecksForm on saas-prod)
+      await page.reload({ waitUntil: "networkidle" });
+      await switchLang(page, lang);
+      await settleUI(page);
+      const verifyBtn = page.locator(".table-dbs .trow-group").first().locator(".cell-actions button").nth(2);
+      await verifyBtn.click();
+      await page.locator("form.subpanel").first().waitFor({ state: "visible", timeout: 8_000 });
+      await page.mouse.move(0, 0);
+      await settleUI(page);
+      await page.evaluate(() => {
+        const tb = document.querySelector(".topbar");
+        if (tb) tb.style.position = "static";
+        const el = document.querySelector("form.subpanel");
+        if (el) el.scrollIntoView({ block: "center" });
+      });
+      await page.waitForTimeout(200);
+      await page.locator("form.subpanel").first().screenshot({ path: join(dir, "verify-checks.png") });
+      await page.evaluate(() => {
+        const tb = document.querySelector(".topbar");
+        if (tb) tb.style.position = "";
+      });
+
+      // 8c. Backup Options Form (v0.5.x BackupOptionsForm on saas-prod: schemas, excludeTableData, globals, parallel jobs)
+      await page.reload({ waitUntil: "networkidle" });
+      await switchLang(page, lang);
+      await settleUI(page);
+      const optsBtn = page.locator(".table-dbs .trow-group").first().locator(".cell-actions button").nth(3);
+      await optsBtn.click();
+      await page.locator("form.subpanel").first().waitFor({ state: "visible", timeout: 8_000 });
+      await page.mouse.move(0, 0);
+      await settleUI(page);
+      await page.evaluate(() => {
+        const tb = document.querySelector(".topbar");
+        if (tb) tb.style.position = "static";
+        const el = document.querySelector("form.subpanel");
+        if (el) el.scrollIntoView({ block: "center" });
+      });
+      await page.waitForTimeout(200);
+      await page.locator("form.subpanel").first().screenshot({ path: join(dir, "backup-options.png") });
+      await page.evaluate(() => {
+        const tb = document.querySelector(".topbar");
+        if (tb) tb.style.position = "";
+      });
+
       // 9. Storage Destinations & live diagnostic test ok banner
       await page.setViewportSize({ width: 1280, height: 960 });
       await page.goto(`${BASE_URL}/#storage`, { waitUntil: "networkidle" });
@@ -581,6 +651,27 @@ async function main() {
       }
       await page.setViewportSize({ width: 1280, height: 820 });
 
+      // 10b. External Verification Targets panel (v0.5.x VerifyTargetsPanel on #storage)
+      await page.setViewportSize({ width: 1280, height: 1120 });
+      await page.reload({ waitUntil: "networkidle" });
+      await switchLang(page, lang);
+      await settleUI(page);
+      const vtPanel = page.locator("section.panel").nth(2);
+      if (await vtPanel.count()) {
+        await page.evaluate(() => {
+          const tb = document.querySelector(".topbar");
+          if (tb) tb.style.position = "static";
+        });
+        await vtPanel.scrollIntoViewIfNeeded();
+        await page.waitForTimeout(200);
+        await vtPanel.screenshot({ path: join(dir, "verify-targets.png") });
+        await page.evaluate(() => {
+          const tb = document.querySelector(".topbar");
+          if (tb) tb.style.position = "";
+        });
+      }
+      await page.setViewportSize({ width: 1280, height: 820 });
+
       // 11. Notifications & Webhooks (trigger real saved-target test button so green ok banner shows!)
       await page.goto(`${BASE_URL}/#notifications`, { waitUntil: "networkidle" });
       await switchLang(page, lang);
@@ -605,16 +696,37 @@ async function main() {
         await hookForm.screenshot({ path: join(dir, "webhook-create.png") });
       }
 
-      // 13. Backups history (shows verified badges, download & recovery kit buttons)
+      // 13. Backups history (shows verified badges, download, globals & recovery kit buttons)
       await page.setViewportSize({ width: 1280, height: 540 });
       await page.goto(`${BASE_URL}/#backups`, { waitUntil: "networkidle" });
       await switchLang(page, lang);
       await page.mouse.move(0, 0);
       await settleUI(page);
       await page.screenshot({ path: join(dir, "backups-history.png"), fullPage: true });
+
+      // 13b. Deep Verification Report Drawer (v0.5.x VerifyReportDrawer expanded on saas-prod)
+      await page.setViewportSize({ width: 1280, height: 1120 });
+      const saasRow = page.locator(".trow-group", { hasText: "saas-prod" }).first();
+      const reportToggle = saasRow.locator('button[aria-controls^="verify-report-"]').first();
+      if (await reportToggle.count()) {
+        await reportToggle.click();
+        await saasRow.locator('[id^="verify-report-"]').first().waitFor({ state: "visible", timeout: 8_000 });
+        await page.waitForTimeout(500);
+        await page.evaluate(() => {
+          const tb = document.querySelector(".topbar");
+          if (tb) tb.style.position = "static";
+        });
+        await saasRow.scrollIntoViewIfNeeded();
+        await page.waitForTimeout(200);
+        await saasRow.screenshot({ path: join(dir, "verify-report-drawer.png") });
+        await page.evaluate(() => {
+          const tb = document.querySelector(".topbar");
+          if (tb) tb.style.position = "";
+        });
+      }
       await page.setViewportSize({ width: 1280, height: 820 });
 
-      console.log(`   captured 13 healthy screenshots for locale=${lang} -> ${dir}`);
+      console.log(`   captured 17 healthy screenshots for locale=${lang} -> ${dir}`);
     }
 
     // 14. Trigger one real failed backup task (drop staging_app DB so pg_dump fails authentically)

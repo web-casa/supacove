@@ -7,6 +7,18 @@ import { Callout } from "fumadocs-ui/components/callout";
 
 This page summarizes notable SupaCove releases and upcoming changes; the full technical log lives in the repository's `CHANGELOG.md`.
 
+## v0.5.3 (2026-12-12)
+
+### Fixed
+- **Statement-level `restore.sh` companion globals filter**: upgraded `SUPACOVE_APPLY_GLOBALS=1` filtering to a POSIX `awk` SQL statement lexer that protects quoted bootstrap/admin role names containing ` WITH ` or embedded newlines, preserves multiline string literals (`COMMENT ON ROLE`), and uses `left(rolname, 3) <> 'pg_'` so ordinary roles like `pgadmin` are never misclassified as system roles.
+- **Dumper subprocess `HOME` isolation for `sslmode=require`**: isolates `HOME` in `pg_dump` / `pg_dumpall` subprocesses when certificate verification is not requested so an ambient `~/.postgresql/root.crt` cannot silently upgrade `sslmode=require` into `verify-ca`.
+- **`includeSchemas: ["public"]` restore verification**: omits redundant `SCHEMA - public` (`CREATE SCHEMA public;`) TOC entries when verifying against freshly created `template1` databases while preserving `public` ACLs/comments.
+
+### Documentation
+- Added 4 new bilingual (`zh` + `en`) console screenshots for `v0.5.x` workflows (`backup-options`, `verify-checks`, `verify-targets`, `verify-report-drawer`) and refreshed `overview` and `backups-history`.
+
+---
+
 ## v0.5.2 (2026-12-11)
 
 ### Fixed

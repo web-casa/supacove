@@ -155,6 +155,17 @@ SUPACOVE_APPLY_GLOBALS=1 \
     backup-job42.dir.tar.age backup-job42.globals.sql.age
 ```
 
-脚本会先校验 `GLOBALS_SHA256`、检测目标集群是否已有非系统角色（已有时默认拒绝，需显式 `SUPACOVE_GLOBALS_FORCE=1`），并默认跳过 `CREATE TABLESPACE` 语句以防目标机目录不存在（如需应用表空间，追加 `SUPACOVE_APPLY_TABLESPACES=1`）。
+脚本会先校验 `GLOBALS_SHA256`、检测目标集群是否已有非系统角色（已有时默认拒绝，需显式 `SUPACOVE_GLOBALS_FORCE=1`），并在语句级 SQL 过滤中自动跳过目标集群引导超管/当前管理角色（`oid = 10`、`postgres`、`current_user`）的 `CREATE ROLE` 与 `ALTER ROLE ... WITH`（防止全新集群撞 `role already exists` 或中途改写当前会话密码，同时完整保留多行注释/字符串字面量）；开启 `SUPACOVE_GLOBALS_FORCE=1` 时同步幂等跳过既有角色的 `CREATE ROLE`。表空间语句默认跳过以防目标机目录不存在（如需应用表空间，追加 `SUPACOVE_APPLY_TABLESPACES=1`）。
+
+## 外置恢复验证目标
+
+对于需要特殊扩展（如 TimescaleDB、PostGIS 或自定义扩展）或希望将大库并行恢复验证卸载到独立验证机的场景，可在控制台「存储 → 外置恢复验证实例」（`/api/verify-targets`）注册可复用的 PostgreSQL 13+ 外置验证目标：
+
+<DocShot
+  src="/screenshots/zh/verify-targets.png"
+  alt="SupaCove 外置 PostgreSQL 恢复验证目标管理面板"
+  url="https://backup.example.com/#storage"
+  caption="外置恢复验证目标面板：展示已探测的 PostgreSQL 版本、超管状态与可用扩展列表，内置数据拷贝确认与反自指冲突拦截"
+/>
 
 

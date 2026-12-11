@@ -748,9 +748,10 @@ func (v *Verifier) verifyExternalWithPlaintext(
 	}
 	if parsedTOC != nil && parsedTOC.Parsed {
 		filtered, skippedSupa, skippedUnsafe := FilterRestoreTOC(parsedTOC, tocRaw, input.Platform == "supabase")
+		filtered, skippedPublic := FilterPublicSchemaTOC(parsedTOC, filtered)
 		skippedTOC = skippedSupa
 		skippedUnsafeTOC = skippedUnsafe
-		if skippedSupa > 0 || skippedUnsafe > 0 {
+		if skippedSupa > 0 || skippedUnsafe > 0 || skippedPublic > 0 {
 			tocPath := filepath.Join(workDir, "ext-restore.toc")
 			if werr := os.WriteFile(tocPath, []byte(filtered), 0o600); werr != nil {
 				return fail(StatusFailed, profile, "restore TOC filter: %v", werr)

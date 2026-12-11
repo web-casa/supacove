@@ -54,7 +54,7 @@ import { Callout } from "fumadocs-ui/components/callout";
 | `SB_VERIFY_MODE` | `auto` | 实例级默认验证路由策略：`auto`（优先内置 PG 19，缺失扩展或主版本不兼容时自动切换外置实例）、`embedded`（仅内置）、`external`（仅外置） |
 | `SB_VERIFY_TARGET_URI` | 空 | 可选的全局兜底外置验证 PostgreSQL 连接串 URI（启动期校验，与 `SB_VERIFY_TARGET_URI_FILE` 互斥）；也可在控制台“存储 → 外置恢复验证实例”管理多个实例级目标，并在总览数据库行按库绑定路由（`/api/databases/{id}/verify-config`） |
 | `SB_VERIFY_TARGET_URI_FILE` | 空 | 从 0600 权限的常规文件读取全局兜底外置验证连接串（非符号链接，与 `SB_VERIFY_TARGET_URI` 互斥） |
-| `SB_PG_SSLROOTCERT` | 空 | 可选的自定义 PEM 根 CA 证书束路径，供 `pgx` 与 `libpq` 子进程在 `sslmode=verify-ca` / `verify-full` 下验证自建内网 PostgreSQL TLS 证书 |
+| `SB_PG_SSLROOTCERT` | 空 | 可选的自定义 PEM 根 CA 证书束路径，仅在 `sslmode=verify-ca` / `verify-full` 时由 `pgx` 与 `libpq` 子进程加载（`sslmode=require` 不会注入该变量且 `dumper` 子进程隔离 `HOME`，避免被 `~/.postgresql/root.crt` 静默升级为 `verify-ca`） |
 
 <Callout type="warn">
 开启验证意味着把解密私钥交给运行中的实例——这是一个显式的信任决策

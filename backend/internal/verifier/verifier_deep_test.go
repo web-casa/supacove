@@ -271,6 +271,29 @@ func TestParseTOCPG16GroupedBlobsAndExtraDescriptors(t *testing.T) {
 	if pSingle.Blobs != 1 {
 		t.Fatalf("single-LO PG 19 blobs = %d, want 1", pSingle.Blobs)
 	}
+
+	// FilterPublicSchemaTOC omits only `SCHEMA - public` while preserving
+	// custom schemas and public ACL/COMMENT entries.
+	pubTOC := `;
+10; 2615 2200 SCHEMA - public pg_database_owner
+11; 2615 16400 SCHEMA - billing postgres
+12; 0 0 COMMENT - SCHEMA public pg_database_owner
+13; 1259 16410 TABLE public orders postgres
+`
+	pPub := ParseTOC(pubTOC)
+	if !pPub.Parsed {
+		t.Fatalf("pubTOC parse failed: %s", pPub.ParseWarning)
+	}
+	fPub, skippedPub := FilterPublicSchemaTOC(pPub, pubTOC)
+	if skippedPub != 1 {
+		t.Fatalf("skippedPub = %d, want 1", skippedPub)
+	}
+	if strings.Contains(fPub, "SCHEMA - public") {
+		t.Fatalf("SCHEMA - public was not stripped:\n%s", fPub)
+	}
+	if !strings.Contains(fPub, "SCHEMA - billing") || !strings.Contains(fPub, "COMMENT - SCHEMA public") {
+		t.Fatalf("non-public schema or public comment was wrongly stripped:\n%s", fPub)
+	}
 }
 
 func TestExternalEnvSSLRootCAOnlyForVerifyModes(t *testing.T) {

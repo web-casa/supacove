@@ -4,6 +4,16 @@ All notable changes to SupaCove (formerly supabackup).
 
 ## [Unreleased]
 
+## [0.5.3] — 2026-12-12
+
+### Fixed
+- **Statement-level `restore.sh` companion globals filter (`recovery/kit.go`)**: replaced line-based `CREATE ROLE` / `ALTER ROLE` filtering in `SUPACOVE_APPLY_GLOBALS=1` with a POSIX `awk` SQL statement lexer so quoted role names containing ` WITH ` or embedded newlines cannot bypass bootstrap/admin role protection, and multiline SQL string literals (such as `COMMENT ON ROLE`) are preserved intact. Also switched non-system role exclusion from unescaped `NOT LIKE 'pg_%'` to `left(rolname, 3) <> 'pg_'` so ordinary roles like `pgadmin` are handled accurately in both preflight and `SUPACOVE_GLOBALS_FORCE=1`.
+- **Dumper subprocess `HOME` isolation for `sslmode=require` (`dumper`)**: `pg_dump` and `pg_dumpall` subprocesses now isolate `HOME` to their private `0700` passfile directory whenever certificate verification is not requested (or when `SB_PG_SSLROOTCERT` overrides the CA bundle), preventing an ambient `~/.postgresql/root.crt` on bare-metal hosts from silently upgrading `sslmode=require` into `verify-ca`.
+- **Restore verification of `includeSchemas: ["public"]` archives (`verifier/toc.go`)**: added `FilterPublicSchemaTOC` to omit redundant `SCHEMA - public` (`CREATE SCHEMA public;`) entries during embedded and external restore verification against fresh `template1` databases, while preserving `public` ACLs, comments, and all custom schemas.
+
+### Documentation
+- Expanded bilingual documentation walkthroughs (`zh` + `en`) with 4 new console screenshots (`backup-options`, `verify-checks`, `verify-targets`, `verify-report-drawer`) and refreshed `overview` and `backups-history` captures.
+
 ## [0.5.2] — 2026-12-11
 
 ### Fixed
