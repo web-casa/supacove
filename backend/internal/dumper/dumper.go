@@ -424,6 +424,9 @@ func (c *Config) Run(ctx context.Context, jobID int64, t Target) (res *Result, e
 	// main.go before anything PG-related parses config).
 	childEnv := filterEnv(os.Environ(), "PG")
 	childEnv = append(childEnv, "PGPASSFILE="+passFile)
+	if ca := pgclient.RootCAFile(); ca != "" {
+		childEnv = append(childEnv, "PGSSLROOTCERT="+ca)
+	}
 
 	dsn, err := c.guardedDSN(runCtx, t.Conn)
 	if err != nil {
@@ -767,46 +770,9 @@ func (c *Config) guardedDSN(ctx context.Context, conn *pgclient.ConnInfo) (strin
 	if c.BinDirOverride != "" && c.ResolveHost == nil {
 		return conn.DSN(), nil
 	}
-	var ips []net.IP
-	if c.ResolveHost != nil {
-		var err error
-		ips, err = c.ResolveHost(ctx, conn.Host)
-		if err != nil {
-			return "", fmt.Errorf("resolve host %q: %w", conn.Host, err)
-		}
-	} else {
-		resolveCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-		addrs, err := net.DefaultResolver.LookupIPAddr(resolveCtx, conn.Host)
-		if err != nil {
-			return "", fmt.Errorf("resolve host %q: %w", conn.Host, err)
-		}
-		ips = make([]net.IP, 0, len(addrs))
-		for _, a := range addrs {
-			ips = append(ips, a.IP)
-		}
-	}
-	allowed := make([]string, 0, len(ips))
-	seen := make(map[string]struct{}, len(ips))
-	var lastErr error
-	for _, ip := range ips {
-		if err := netguard.Check(ip); err != nil {
-			lastErr = err
-			continue
-		}
-		if addr, ok := netip.AddrFromSlice(ip); ok {
-			s := addr.Unmap().String()
-			if _, dup := seen[s]; !dup {
-				seen[s] = struct{}{}
-				allowed = append(allowed, s)
-			}
-		}
-	}
-	if len(allowed) == 0 {
-		if lastErr != nil {
-			return "", lastErr
-		}
-		return "", fmt.Errorf("host %q resolved to no allowed IP addresses", conn.Host)
+	allowed, err := pgclient.ResolvePinned(ctx, conn.Host, c.ResolveHost)
+	if err != nil {
+		return "", err
 	}
 	return conn.DSNWithHostaddr(allowed), nil
 }

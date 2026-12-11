@@ -21,6 +21,7 @@ import { HealthSummary } from "./HealthSummary";
 import { PipelinePanel } from "./PipelinePanel";
 import { ProtectionPanel } from "./ProtectionPanel";
 import { RecentBackups } from "./RecentBackups";
+import { VerifyTargetsPanel } from "./VerifyTargetsPanel";
 import { WebhooksPanel } from "./WebhooksPanel";
 import { Button } from "./ui/Button";
 import { LangSwitch } from "./ui/LangSwitch";
@@ -133,6 +134,7 @@ export function Dashboard({ user }: { user: User }) {
           <>
             <DestinationsPanel />
             <UploadTargetsPanel />
+            <VerifyTargetsPanel />
           </>
         )}
         {view === "notifications" && (

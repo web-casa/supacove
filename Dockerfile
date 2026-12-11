@@ -37,13 +37,26 @@ RUN CGO_ENABLED=0 go build -trimpath \
 
 FROM debian:bookworm-slim AS runtime
 ARG PG_VERIFY_MAJOR=19
+# Optional extra PGDG extension packages (e.g. "postgresql-19-postgis-3 postgresql-19-http postgresql-19-hll postgresql-19-roaringbitmap")
+# for full GIS/analytics embedded verification (`make image-full`). Validated
+# against a strict package-name allowlist regex before apt-get install.
+ARG PG_EXTRA_EXTS=""
 # PostgreSQL clients from PGDG (bookworm's own repo tops out below 19), plus
-# the PG 19 SERVER + contrib for the embedded restore verifier (ADR-004).
+# the PG 19 SERVER + contrib + lightweight high-demand extensions for the
+# embedded restore verifier (ADR-004).
 # Multi-version client matrix per dev-plan §0: the kernel picks the client
 # matching the SERVER major (same major preferred; never older than the server).
 # The verifier stays DISABLED unless the administrator sets SB_VERIFY_ENABLED=1
 # and supplies the age identity (phase-5 review P1-04).
-RUN apt-get update \
+RUN set -eux; \
+    for pkg in ${PG_EXTRA_EXTS}; do \
+      case "${pkg}" in \
+        postgresql-${PG_VERIFY_MAJOR}-[a-z0-9]*) \
+          printf '%s' "${pkg}" | grep -Eq "^postgresql-${PG_VERIFY_MAJOR}-[a-z0-9][a-z0-9._-]*\$" || { echo "invalid PG_EXTRA_EXTS token: ${pkg}" >&2; exit 1; } ;; \
+        *) echo "invalid PG_EXTRA_EXTS token (must match postgresql-${PG_VERIFY_MAJOR}-*): ${pkg}" >&2; exit 1 ;; \
+      esac; \
+    done; \
+    apt-get update \
     && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends curl ca-certificates gnupg \
     && install -d /usr/share/postgres-common/pgdg \
@@ -59,8 +72,18 @@ RUN apt-get update \
        postgresql-client-14 postgresql-client-15 postgresql-client-16 \
        postgresql-client-17 postgresql-client-18 postgresql-client-19 \
        "postgresql-${PG_VERIFY_MAJOR}" "postgresql-contrib-${PG_VERIFY_MAJOR}" \
+       "postgresql-${PG_VERIFY_MAJOR}-pgvector" \
+       "postgresql-${PG_VERIFY_MAJOR}-partman" \
+       "postgresql-${PG_VERIFY_MAJOR}-cron" \
+       "postgresql-${PG_VERIFY_MAJOR}-hypopg" \
+       "postgresql-${PG_VERIFY_MAJOR}-pgaudit" \
+       "postgresql-${PG_VERIFY_MAJOR}-repack" \
+       ${PG_EXTRA_EXTS} \
     && for b in initdb pg_ctl postgres pg_restore psql pg_dump; do \
          test -x "/usr/lib/postgresql/${PG_VERIFY_MAJOR}/bin/${b}" || exit 1; \
+       done \
+    && for ext in vector.control pg_partman.control pg_cron.control hypopg.control pgaudit.control pg_repack.control; do \
+         test -f "/usr/share/postgresql/${PG_VERIFY_MAJOR}/extension/${ext}" || { echo "missing extension control: ${ext}" >&2; exit 1; }; \
        done \
     && pg_lsclusters -h >/dev/null && test -z "$(pg_lsclusters -h)" \
     && "/usr/lib/postgresql/${PG_VERIFY_MAJOR}/bin/postgres" --version \

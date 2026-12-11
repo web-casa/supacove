@@ -15,6 +15,7 @@ import (
 	"github.com/web-casa/supacove/backend/internal/pgclient"
 	platformpkg "github.com/web-casa/supacove/backend/internal/platform"
 	"github.com/web-casa/supacove/backend/internal/redact"
+	"github.com/web-casa/supacove/backend/internal/verifier"
 )
 
 // Phase 2 API surface: age status/recipient, database registrations,
@@ -273,6 +274,183 @@ func (a *apiService) GetTask(ctx context.Context, request api.GetTaskRequestObje
 	return api.GetTask200JSONResponse(taskToAPI(t, i18n.FromContext(ctx))), nil
 }
 
+func (a *apiService) GetTaskVerifyReport(ctx context.Context, request api.GetTaskVerifyReportRequestObject) (api.GetTaskVerifyReportResponseObject, error) {
+	rep, err := jobs.GetTaskVerifyReport(a.srv.store.DB, request.Id)
+	if errors.Is(err, jobs.ErrNotFound) {
+		return api.GetTaskVerifyReport404JSONResponse{Code: "not_found", Message: i18n.T(ctx, "verification report not found", "未找到该任务的深度验证报告")}, nil
+	}
+	if err != nil {
+		a.srv.log.Error("get task verify report", "job", request.Id, "err", err)
+		return api.GetTaskVerifyReport500JSONResponse{InternalJSONResponse: internalBody(ctx)}, nil
+	}
+	return api.GetTaskVerifyReport200JSONResponse(verifyReportToAPI(rep)), nil
+}
+
+func (a *apiService) GetDatabaseVerifyChecks(ctx context.Context, request api.GetDatabaseVerifyChecksRequestObject) (api.GetDatabaseVerifyChecksResponseObject, error) {
+	checks, err := jobs.GetDatabaseVerifyChecks(a.srv.store.DB, request.Id)
+	if errors.Is(err, jobs.ErrNotFound) {
+		return api.GetDatabaseVerifyChecks404JSONResponse{Code: "not_found", Message: i18n.T(ctx, "database not found", "数据库不存在")}, nil
+	}
+	if err != nil {
+		a.srv.log.Error("get database verify checks", "id", request.Id, "err", err)
+		return api.GetDatabaseVerifyChecks500JSONResponse{InternalJSONResponse: internalBody(ctx)}, nil
+	}
+	return api.GetDatabaseVerifyChecks200JSONResponse{Checks: sqlChecksToAPI(checks)}, nil
+}
+
+func (a *apiService) PutDatabaseVerifyChecks(ctx context.Context, request api.PutDatabaseVerifyChecksRequestObject) (api.PutDatabaseVerifyChecksResponseObject, error) {
+	if request.Body == nil {
+		return api.PutDatabaseVerifyChecks400JSONResponse{Code: "invalid_request", Message: i18n.T(ctx, "request body is required", "请求体不能为空")}, nil
+	}
+	in := make([]verifier.SQLCheck, 0, len(request.Body.Checks))
+	for _, c := range request.Body.Checks {
+		in = append(in, verifier.SQLCheck{
+			Name:   c.Name,
+			SQL:    c.Sql,
+			Expect: string(c.Expect),
+		})
+	}
+	clean, err := verifier.NormalizeAndValidateSQLChecks(in)
+	if err != nil {
+		return api.PutDatabaseVerifyChecks400JSONResponse{Code: "invalid_verify_checks", Message: err.Error()}, nil
+	}
+	saved, err := jobs.SetDatabaseVerifyChecks(a.srv.store.DB, request.Id, clean)
+	if errors.Is(err, jobs.ErrNotFound) {
+		return api.PutDatabaseVerifyChecks404JSONResponse{Code: "not_found", Message: i18n.T(ctx, "database not found", "数据库不存在")}, nil
+	}
+	if err != nil {
+		a.srv.log.Error("set database verify checks", "id", request.Id, "err", err)
+		return api.PutDatabaseVerifyChecks500JSONResponse{InternalJSONResponse: internalBody(ctx)}, nil
+	}
+	return api.PutDatabaseVerifyChecks200JSONResponse{Checks: sqlChecksToAPI(saved)}, nil
+}
+
+func sqlChecksToAPI(in []verifier.SQLCheck) []api.VerifySQLCheck {
+	out := make([]api.VerifySQLCheck, 0, len(in))
+	for _, c := range in {
+		out = append(out, api.VerifySQLCheck{
+			Name:   c.Name,
+			Sql:    c.SQL,
+			Expect: api.VerifySQLCheckExpect(c.Expect),
+		})
+	}
+	return out
+}
+
+func verifyReportToAPI(r *verifier.VerifyReport) api.VerifyReport {
+	out := api.VerifyReport{
+		Version:         r.Version,
+		TocParsed:       r.TOCParsed,
+		TableCountBasis: r.TableCountBasis,
+		Objects: api.VerifyObjectSummary{
+			TablesExpected:        r.Objects.TablesExpected,
+			TablesRestored:        r.Objects.TablesRestored,
+			PartitionedTables:     r.Objects.PartitionedTables,
+			ViewsExpected:         r.Objects.ViewsExpected,
+			ViewsRestored:         r.Objects.ViewsRestored,
+			MatviewsExpected:      r.Objects.MatViewsExpected,
+			MatviewsRestored:      r.Objects.MatViewsRestored,
+			SequencesExpected:     r.Objects.SequencesExpected,
+			SequencesRestored:     r.Objects.SequencesRestored,
+			ForeignTablesExpected: r.Objects.ForeignTablesExpected,
+			ForeignTablesRestored: r.Objects.ForeignTablesRestored,
+			IndexesExpected:       r.Objects.IndexesExpected,
+			IndexesRestored:       r.Objects.IndexesRestored,
+			InvalidIndexes:        r.Objects.InvalidIndexes,
+			TriggersExpected:      r.Objects.TriggersExpected,
+			TriggersRestored:      r.Objects.TriggersRestored,
+			RoutinesExpected:      r.Objects.RoutinesExpected,
+			RoutinesRestored:      r.Objects.RoutinesRestored,
+			ExtensionsExpected:    r.Objects.ExtensionsExpected,
+			ExtensionsRestored:    r.Objects.ExtensionsRestored,
+			LargeObjectsExpected:  r.Objects.LargeObjectsExpected,
+			LargeObjectsRestored:  r.Objects.LargeObjectsRestored,
+		},
+		Rows: api.VerifyRowSummary{
+			TotalRestored:      r.Rows.TotalRestored,
+			ExactCountedTables: r.Rows.ExactCountedTables,
+			StatCountedTables:  r.Rows.StatCountedTables,
+		},
+	}
+	if r.SkippedTOCEntries > 0 {
+		s := r.SkippedTOCEntries
+		out.SkippedTocEntries = &s
+	}
+	if len(r.Rows.EmptyViolations) > 0 {
+		v := append([]string(nil), r.Rows.EmptyViolations...)
+		out.Rows.EmptyViolations = &v
+	}
+	if len(r.MissingObjects) > 0 {
+		v := append([]string(nil), r.MissingObjects...)
+		out.MissingObjects = &v
+	}
+	if len(r.InvalidIndexes) > 0 {
+		v := append([]string(nil), r.InvalidIndexes...)
+		out.InvalidIndexes = &v
+	}
+	if len(r.Tables) > 0 {
+		tbls := make([]api.VerifyTableRowCheck, 0, len(r.Tables))
+		for _, t := range r.Tables {
+			item := api.VerifyTableRowCheck{
+				Schema:       t.Schema,
+				Name:         t.Name,
+				RestoredRows: t.RestoredRows,
+				CountMode:    api.VerifyTableRowCheckCountMode(t.CountMode),
+				Status:       api.VerifyTableRowCheckStatus(t.Status),
+			}
+			if t.SourceEstRows != nil {
+				v := *t.SourceEstRows
+				item.SourceEstRows = &v
+			}
+			tbls = append(tbls, item)
+		}
+		out.Tables = &tbls
+	}
+	if r.TablesTruncated {
+		tr := true
+		out.TablesTruncated = &tr
+	}
+	if len(r.SQLChecks) > 0 {
+		sc := make([]api.VerifySQLCheckResult, 0, len(r.SQLChecks))
+		for _, c := range r.SQLChecks {
+			item := api.VerifySQLCheckResult{
+				Name:       c.Name,
+				Expect:     api.VerifySQLCheckResultExpect(c.Expect),
+				Passed:     c.Passed,
+				DurationMs: c.DurationMs,
+				Detail:     c.Detail,
+			}
+			if c.Error != "" {
+				e := c.Error
+				item.Error = &e
+			}
+			sc = append(sc, item)
+		}
+		out.SqlChecks = &sc
+	}
+	if len(r.Warnings) > 0 {
+		w := append([]string(nil), r.Warnings...)
+		out.Warnings = &w
+	}
+	if r.VerifierMode != "" {
+		vm := api.VerifyReportVerifierMode(r.VerifierMode)
+		out.VerifierMode = &vm
+	}
+	if len(r.PreloadedLibraries) > 0 {
+		pl := append([]string(nil), r.PreloadedLibraries...)
+		out.PreloadedLibraries = &pl
+	}
+	if r.TimescaleDBHooks {
+		th := true
+		out.TimescaledbHooks = &th
+	}
+	if len(r.ChecksSkipped) > 0 {
+		cs := append([]string(nil), r.ChecksSkipped...)
+		out.ChecksSkipped = &cs
+	}
+	return out
+}
+
 func (a *apiService) CancelTask(ctx context.Context, request api.CancelTaskRequestObject) (api.CancelTaskResponseObject, error) {
 	if _, err := jobs.GetTask(a.srv.store.DB, request.Id); errors.Is(err, jobs.ErrNotFound) {
 		// The contract declares 202/409/500; unknown ids are not cancelable.
@@ -374,6 +552,10 @@ func taskToAPI(t *jobs.Task, lang i18n.Lang) api.Task {
 		vt := t.VerifyTables
 		out.VerifyTables = &vt
 	}
+	if t.VerifyRows > 0 || (ranVerification(t.VerifyStatus) && t.HasVerifyReport) {
+		vr := t.VerifyRows
+		out.VerifyRows = &vr
+	}
 	if t.VerifyDurationSecs > 0 {
 		vdur := t.VerifyDurationSecs
 		out.VerifyDurationSecs = &vdur
@@ -382,6 +564,8 @@ func taskToAPI(t *jobs.Task, lang i18n.Lang) api.Task {
 		vp := t.VerifyProfile
 		out.VerifyProfile = &vp
 	}
+	hvr := t.HasVerifyReport
+	out.HasVerifyReport = &hvr
 	hrk := t.HasRecoveryKit
 	out.HasRecoveryKit = &hrk
 	if t.RemoteState != "" {

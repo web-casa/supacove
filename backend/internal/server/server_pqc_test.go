@@ -90,6 +90,10 @@ func TestPutAgeRecipientPostQuantumRoundtrip(t *testing.T) {
 		t.Fatalf("PUT classic recipient = %d: %s", cCode, cBody)
 	}
 
+	badLast := "z"
+	if strings.HasSuffix(pqRcp, "z") {
+		badLast = "q"
+	}
 	// Rejections: mis-pasted PQ private key must return 400 and NEVER echo.
 	for _, tc := range []struct {
 		name string
@@ -98,7 +102,7 @@ func TestPutAgeRecipientPostQuantumRoundtrip(t *testing.T) {
 		{"mis-pasted-pq-private-key", pqID},
 		{"too-long", "age1pq1" + strings.Repeat("a", agekey.MaxRecipientLen)},
 		{"multiline", pqRcp + "\n" + classicRcp},
-		{"bad-checksum", pqRcp[:len(pqRcp)-1] + "z"},
+		{"bad-checksum", pqRcp[:len(pqRcp)-1] + badLast},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rCode, rBody := putJSONWithBody(t, env, "/api/age/recipient", map[string]string{"recipient": tc.val})

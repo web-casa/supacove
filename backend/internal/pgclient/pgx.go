@@ -46,6 +46,9 @@ func pgxConfig(c *ConnInfo) (*pgx.ConnConfig, error) {
 		return nil, err
 	}
 	cfg.Password = c.Password
+	if pool := currentRootCAPool(); pool != nil && cfg.TLSConfig != nil {
+		cfg.TLSConfig.RootCAs = pool
+	}
 	cfg.DialFunc = (&net.Dialer{
 		Timeout:   15 * time.Second,
 		KeepAlive: 30 * time.Second,
@@ -64,4 +67,32 @@ func pgxConfig(c *ConnInfo) (*pgx.ConnConfig, error) {
 
 func pgxConnect(ctx context.Context, cfg *pgx.ConnConfig) (*pgx.Conn, error) {
 	return pgx.ConnectConfig(ctx, cfg)
+}
+
+// Connect opens a netguard-protected pgx connection using ConnInfo and any
+// configured SB_PG_SSLROOTCERT CA bundle. Callers must Close the connection.
+func Connect(ctx context.Context, c *ConnInfo) (*pgx.Conn, error) {
+	return ConnectPinned(ctx, c, nil)
+}
+
+// ConnectPinned opens a netguard-protected pgx connection pinned to an
+// already-resolved IP list (preserving TLS SNI / verify-full hostname matching
+// while eliminating DNS rebinding / TOCTOU between conflict checks and dial;
+// Codex Review P1-2).
+func ConnectPinned(ctx context.Context, c *ConnInfo, pinnedIPs []string) (*pgx.Conn, error) {
+	cfg, err := pgxConfig(c)
+	if err != nil {
+		return nil, err
+	}
+	if len(pinnedIPs) > 0 {
+		ips := append([]string(nil), pinnedIPs...)
+		cfg.LookupFunc = func(_ context.Context, _ string) ([]string, error) {
+			return ips, nil
+		}
+	}
+	conn, err := pgxConnect(ctx, cfg)
+	if err != nil {
+		return nil, ClassifyError(err)
+	}
+	return conn, nil
 }

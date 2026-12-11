@@ -45,6 +45,25 @@ type Extension struct {
 	Version string `json:"version"`
 }
 
+// MaxManifestTables caps how many per-table metadata entries are stored in the
+// backup manifest so multi-tenant databases with tens of thousands of tables do
+// not bloat manifest.json. TableCount always holds the full count.
+const MaxManifestTables = 5000
+
+// TableStat records catalog-only per-table metadata collected at backup time
+// (zero full-table scan on production). EstRows comes from pg_class.reltuples
+// (-1 if never analyzed) and LiveTuples comes from pg_stat_all_tables.n_live_tup
+// (-1 if unavailable).
+type TableStat struct {
+	Schema      string `json:"schema"`
+	Name        string `json:"name"`
+	RelKind     string `json:"relKind"`               // "r" (ordinary/leaf) or "p" (partitioned parent)
+	IsPartition bool   `json:"isPartition,omitempty"` // true for leaf partitions
+	EstRows     int64  `json:"estRows"`               // pg_class.reltuples (-1 = unanalyzed)
+	LiveTuples  int64  `json:"liveTuples"`            // pg_stat_all_tables.n_live_tup (-1 = unknown)
+	SizeBytes   int64  `json:"sizeBytes"`             // pg_relation_size (0 for partitioned parent)
+}
+
 type Dependencies struct {
 	Extensions       []Extension `json:"extensions"`
 	Roles            []string    `json:"roles"`
@@ -56,6 +75,11 @@ type Dependencies struct {
 	// (phase-5 review P1-08): a restore that completes without error but
 	// loses tables must NOT be reported as verified.
 	TableCount int64 `json:"tableCount"`
+	// TableStats holds catalog-only per-table baselines (non-system, non-extension
+	// tables of relkind 'r'/'p'), capped at MaxManifestTables. Collected before
+	// pg_dump starts (not in the pg_dump MVCC snapshot).
+	TableStats          []TableStat `json:"tableStats,omitempty"`
+	TableStatsTruncated bool        `json:"tableStatsTruncated,omitempty"`
 	// SourceDBBytes is the physical size of the source database
 	// (pg_database_size) at collection time — the first of the three volume
 	// metrics (dev-plan §0; measured口径: reported by the server, NOT
@@ -120,7 +144,7 @@ func CollectDependencies(ctx context.Context, c *ConnInfo) (*Dependencies, error
 	}
 	if err := conn.QueryRow(ctx,
 		`SELECT count(*) FROM pg_tables
-		 WHERE schemaname NOT IN ('pg_catalog','information_schema','pg_toast')`).
+		 WHERE schemaname NOT IN (`+ExcludedInternalSchemasSQL+`)`).
 		Scan(&d.TableCount); err != nil {
 		return nil, ClassifyError(err)
 	}
@@ -134,10 +158,59 @@ func CollectDependencies(ctx context.Context, c *ConnInfo) (*Dependencies, error
 	_ = conn.QueryRow(ctx, `SHOW default_toast_compression`).
 		Scan(&d.DefaultToastCompression)
 
-	// Shared dependency roles: relation owners, routine owners, schema owners,
-	// ACL grantees and default-ACL privileges.
+	// Catalog-only per-table metadata (best effort, zero full-table scan).
+	// Excludes system schemas and extension-owned member tables so the list
+	// aligns with user objects dumped into the archive TOC.
+	if tsRows, terr := conn.Query(ctx, `
+		SELECT n.nspname,
+		       c.relname,
+		       c.relkind::text,
+		       c.relispartition,
+		       CASE WHEN c.reltuples < 0 THEN -1::bigint ELSE c.reltuples::bigint END,
+		       COALESCE(st.n_live_tup, -1)::bigint,
+		       CASE WHEN c.relkind = 'r' THEN COALESCE(pg_relation_size(c.oid), 0)::bigint ELSE 0::bigint END
+		FROM pg_class c
+		JOIN pg_namespace n ON n.oid = c.relnamespace
+		LEFT JOIN pg_stat_all_tables st ON st.relid = c.oid
+		WHERE n.nspname NOT IN (`+ExcludedInternalSchemasSQL+`)
+		  AND n.nspname NOT LIKE 'pg_temp_%'
+		  AND n.nspname NOT LIKE 'pg_toast_temp_%'
+		  AND c.relkind IN ('r','p')
+		  AND NOT EXISTS (
+		      SELECT 1 FROM pg_depend dep
+		      WHERE dep.classid = 'pg_class'::regclass
+		        AND dep.objid = c.oid
+		        AND dep.deptype = 'e'
+		  )
+		ORDER BY COALESCE(st.n_live_tup, -1) DESC, c.reltuples DESC, n.nspname ASC, c.relname ASC
+		LIMIT $1`, MaxManifestTables+1); terr == nil {
+		for tsRows.Next() {
+			var ts TableStat
+			if err := tsRows.Scan(&ts.Schema, &ts.Name, &ts.RelKind, &ts.IsPartition, &ts.EstRows, &ts.LiveTuples, &ts.SizeBytes); err != nil {
+				break
+			}
+			if len(d.TableStats) >= MaxManifestTables {
+				d.TableStatsTruncated = true
+				break
+			}
+			d.TableStats = append(d.TableStats, ts)
+		}
+		tsRows.Close()
+	}
+
+	// Shared dependency roles: relation/routine/schema owners, table/schema/
+	// routine/sequence/type/default-ACL grantees, and RLS policy roles.
+	// pg_shdepend is the authoritative PostgreSQL role-reference catalog; keep
+	// the legacy catalog UNION alongside it so restricted environments never
+	// regress.
 	rows, err = conn.Query(ctx, `
 		SELECT DISTINCT rolname FROM (
+		    SELECT r.rolname AS rolname
+		    FROM pg_shdepend sd
+		    JOIN pg_roles r ON r.oid = sd.refobjid
+		    WHERE sd.refclassid = 'pg_authid'::regclass
+		      AND sd.dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+		    UNION
 		    SELECT r.rolname AS rolname
 		    FROM pg_class c JOIN pg_roles r ON r.oid = c.relowner
 		                     JOIN pg_namespace n ON n.oid = c.relnamespace

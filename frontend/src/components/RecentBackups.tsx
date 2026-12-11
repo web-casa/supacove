@@ -1,6 +1,8 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import {
+  ChevronDown,
+  ChevronUp,
   Cloud,
   CloudUpload,
   Download,
@@ -26,6 +28,7 @@ import { InlineMessage } from "./ui/InlineMessage";
 import { Panel } from "./ui/Panel";
 import { RelativeTime } from "./ui/RelativeTime";
 import { SkeletonRows } from "./ui/Skeleton";
+import { VerifyReportDrawer } from "./VerifyReportDrawer";
 
 const PAGE = 10;
 
@@ -36,8 +39,9 @@ function TaskRow({
   task: Task;
   databaseName?: string;
 }) {
-  const { t: tr } = useI18n();
+  const { t: tr, lang } = useI18n();
   const [fallbackUrl, setFallbackUrl] = useState<string | null>(null);
+  const [reportOpen, setReportOpen] = useState(false);
   // The presigned URL is short-lived, so it is fetched on click, not up front.
   // Open a blank window synchronously during the user gesture so strict popup
   // blockers do not swallow the async redirect; if blocked, expose an inline link.
@@ -101,6 +105,22 @@ function TaskRow({
         </div>
         <div className="cell cell-badges" role="cell">
           {verify && <StatusBadge meta={verify} />}
+          {t.hasVerifyReport && (
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={reportOpen ? ChevronUp : ChevronDown}
+              aria-expanded={reportOpen}
+              aria-controls={`verify-report-${t.id}`}
+              onClick={() => setReportOpen((o) => !o)}
+            >
+              {t.verifyRows !== undefined
+                ? tr("backups.reportWithRows", {
+                    rows: t.verifyRows.toLocaleString(lang),
+                  })
+                : tr("backups.report")}
+            </Button>
+          )}
           {committed && (
             <Badge tone="info" icon={Cloud}>
               {tr("backups.badge.remote")}
@@ -193,6 +213,9 @@ function TaskRow({
             {tr("backups.linkError", { msg: errorMessage(bucket.error) })}
           </InlineMessage>
         </div>
+      )}
+      {reportOpen && t.hasVerifyReport && (
+        <VerifyReportDrawer id={`verify-report-${t.id}`} taskId={t.id} />
       )}
     </div>
   );

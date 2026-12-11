@@ -3,8 +3,11 @@ package jobs
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"os"
+
+	"github.com/web-casa/supacove/backend/internal/verifier"
 )
 
 // regularFileExists reports whether path exists as a readable regular file.
@@ -42,8 +45,10 @@ type Task struct {
 	VerifyStatus       string  `json:"verifyStatus,omitempty"`
 	VerifyDetail       string  `json:"verifyDetail,omitempty"`
 	VerifyTables       int64   `json:"verifyTables,omitempty"`
+	VerifyRows         int64   `json:"verifyRows,omitempty"`
 	VerifyDurationSecs float64 `json:"verifyDurationSecs,omitempty"`
 	VerifyProfile      string  `json:"verifyProfile,omitempty"`
+	HasVerifyReport    bool    `json:"hasVerifyReport"`
 	HasRecoveryKit     bool    `json:"hasRecoveryKit"`
 }
 
@@ -58,13 +63,14 @@ func scanTask(scan func(dest ...any) error) (*Task, error) {
 	var hasManifestPath string
 	var destinationID sql.NullInt64
 	var remoteState, remoteKey string
-	var verifyTables int64
+	var verifyTables, verifyRows int64
 	var verifyDur float64
+	var hasVerifyReport bool
 	if err := scan(&t.ID, &t.DatabaseID, &t.Status, &t.Attempt, &t.CancelRequested,
 		&cls, &errMsg, &sha, &size, &hasManifestPath,
 		&t.ScheduledAt, &startedAt, &finishedAt, &destinationID, &remoteState, &remoteKey,
-		&t.Platform, &t.VerifyStatus, &t.VerifyDetail, &verifyTables, &verifyDur,
-		&t.VerifyProfile, &t.RecoveryKitPath); err != nil {
+		&t.Platform, &t.VerifyStatus, &t.VerifyDetail, &verifyTables, &verifyRows, &verifyDur,
+		&t.VerifyProfile, &hasVerifyReport, &t.RecoveryKitPath); err != nil {
 		return nil, err
 	}
 	if destinationID.Valid {
@@ -82,7 +88,9 @@ func scanTask(scan func(dest ...any) error) (*Task, error) {
 	// download that 404s).
 	t.HasRecoveryKit = t.RecoveryKitPath != "" && regularFileExists(t.RecoveryKitPath)
 	t.VerifyTables = verifyTables
+	t.VerifyRows = verifyRows
 	t.VerifyDurationSecs = verifyDur
+	t.HasVerifyReport = hasVerifyReport
 	if startedAt.Valid {
 		v := startedAt.Int64
 		t.StartedAt = &v
@@ -98,8 +106,8 @@ const taskColumns = `id, database_id, status, attempt, cancel_requested,
 	error_class, error_message, artifact_sha256, artifact_size, manifest_path,
 	scheduled_at, started_at, finished_at, destination_id, remote_state, remote_object_key,
 	COALESCE(platform,''), COALESCE(verify_status,''), COALESCE(verify_detail,''),
-	verify_tables, verify_duration_secs, COALESCE(verify_profile,''),
-	COALESCE(recovery_kit_path,'')`
+	verify_tables, verify_rows, verify_duration_secs, COALESCE(verify_profile,''),
+	(verify_report != ''), COALESCE(recovery_kit_path,'')`
 
 // GetTask loads one job.
 func GetTask(dbh *sql.DB, id int64) (*Task, error) {
@@ -223,4 +231,72 @@ func latestTask(dbh *sql.DB, databaseID int64) (*Task, error) {
 		return nil, ErrNotFound
 	}
 	return t, err
+}
+
+// GetTaskVerifyReport loads the structured deep-verification report JSON for
+// one job. Returns ErrNotFound when the job does not exist or has no report.
+func GetTaskVerifyReport(dbh *sql.DB, jobID int64) (*verifier.VerifyReport, error) {
+	var raw string
+	err := dbh.QueryRow(`SELECT COALESCE(verify_report,'') FROM jobs WHERE id = ?`, jobID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && raw == "") {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	var rep verifier.VerifyReport
+	if err := json.Unmarshal([]byte(raw), &rep); err != nil {
+		return nil, err
+	}
+	return &rep, nil
+}
+
+// GetDatabaseVerifyChecks loads the configured custom read-only verification
+// SQL checks for an active database.
+func GetDatabaseVerifyChecks(dbh *sql.DB, dbID int64) ([]verifier.SQLCheck, error) {
+	var raw string
+	err := dbh.QueryRow(`SELECT COALESCE(verify_checks_json,'[]') FROM databases WHERE id = ? AND deleted_at IS NULL`, dbID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if raw == "" {
+		return []verifier.SQLCheck{}, nil
+	}
+	var checks []verifier.SQLCheck
+	if err := json.Unmarshal([]byte(raw), &checks); err != nil {
+		return nil, err
+	}
+	if checks == nil {
+		checks = []verifier.SQLCheck{}
+	}
+	return checks, nil
+}
+
+// SetDatabaseVerifyChecks validates and atomically replaces a database's custom
+// read-only verification SQL checks.
+func SetDatabaseVerifyChecks(dbh *sql.DB, dbID int64, checks []verifier.SQLCheck) ([]verifier.SQLCheck, error) {
+	clean, err := verifier.NormalizeAndValidateSQLChecks(checks)
+	if err != nil {
+		return nil, err
+	}
+	if clean == nil {
+		clean = []verifier.SQLCheck{}
+	}
+	b, err := json.Marshal(clean)
+	if err != nil {
+		return nil, err
+	}
+	res, err := dbh.Exec(`
+		UPDATE databases SET verify_checks_json = ?, updated_at = strftime('%s','now')
+		WHERE id = ? AND deleted_at IS NULL`, string(b), dbID)
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil, ErrNotFound
+	}
+	return clean, nil
 }

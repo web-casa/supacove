@@ -7,6 +7,7 @@ package jobs
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"errors"
@@ -103,10 +104,13 @@ type Runner struct {
 	verifier       VerifyEngine
 	// verifyQueue feeds the single verification worker (bounded; see
 	// jobs/verify.go).
-	verifyQueue    chan verifyRequest
-	verifyInFlight map[int64]bool // job IDs whose artifact a verification is reading
-	verifyIdentity string
-	verifyTimeout  time.Duration
+	verifyQueue        chan verifyRequest
+	verifyInFlight     map[int64]bool // job IDs whose artifact a verification is reading
+	verifyIdentity     string
+	verifyTimeout      time.Duration
+	defaultVerifyMode  string
+	defaultExternalURI string
+	instanceID         string
 	// jobTimeout is the wall-clock budget for one whole backup job (dump,
 	// upload, read-back); 0 disables it. failedArtifactTTL is how long a
 	// failed/canceled/interrupted job's committed staging artifact survives
@@ -451,12 +455,17 @@ func (r *Runner) resumeOneRemote(ctx context.Context, j interruptedRemoteJob) (s
 		}
 	}
 	resumedAt := time.Now().UTC()
+	var resumedManifestSHA string
+	if mb, rerr := os.ReadFile(j.manifestPath); rerr == nil && len(mb) > 0 {
+		sum := sha256.Sum256(mb)
+		resumedManifestSHA = hex.EncodeToString(sum[:])
+	}
 	if _, uerr := r.authDB.Exec(`
 		UPDATE jobs SET status = 'succeeded', finished_at = strftime('%s','now'),
-		  manifest_path = ?, platform = ?, verify_status = ?, verify_detail = ?,
-		  error_message = ''
+		  manifest_path = ?, manifest_sha256 = ?, platform = ?, verify_status = ?,
+		  verify_detail = ?, error_message = ''
 		WHERE id = ? AND status = 'running' AND cancel_requested = 0`,
-		j.manifestPath, string(detected), verifyStatus, verifyDetail, j.id); uerr != nil {
+		j.manifestPath, resumedManifestSHA, string(detected), verifyStatus, verifyDetail, j.id); uerr != nil {
 		r.log.Error("resume: success update failed", "job", j.id, "err", uerr)
 		return false
 	}
@@ -989,6 +998,8 @@ func (r *Runner) runJob(ctx context.Context, jobID, dbID int64) {
 			HasForeignTables:          deps.HasForeignTables,
 			ServerEncoding:            deps.ServerEncoding,
 			TableCount:                deps.TableCount,
+			TableStats:                toManifestTableStats(deps.TableStats),
+			TableStatsTruncated:       deps.TableStatsTruncated,
 			StandardConformingStrings: deps.StandardConformingStrings,
 			DefaultToastCompression:   deps.DefaultToastCompression,
 		},
@@ -1051,24 +1062,26 @@ func (r *Runner) runJob(ctx context.Context, jobID, dbID int64) {
 	// (phase-5 review P2-02).
 	verifyStatus, verifyDetail := r.initialVerifyState()
 	dumpDuration := time.Since(dumpStart).Seconds()
+	manifestSum := sha256.Sum256(mb)
+	manifestSHA := hex.EncodeToString(manifestSum[:])
 	successSQL := `
 		UPDATE jobs SET status = 'succeeded', finished_at = strftime('%s','now'),
 		  artifact_path = ?, artifact_sha256 = ?, artifact_size = ?, manifest_path = ?,
-		  platform = ?, verify_status = ?, verify_detail = ?, source_db_bytes = ?,
-		  duration_secs = ?
+		  manifest_sha256 = ?, platform = ?, verify_status = ?, verify_detail = ?,
+		  source_db_bytes = ?, duration_secs = ?
 		WHERE id = ? AND status = 'running' AND cancel_requested = 0`
 	res, err := r.authDB.Exec(successSQL,
 		result.ArtifactPath, result.SHA256, result.SizeBytes, manifestPath,
-		string(detectedPlatform), verifyStatus, verifyDetail, deps.SourceDBBytes,
-		dumpDuration, jobID)
+		manifestSHA, string(detectedPlatform), verifyStatus, verifyDetail,
+		deps.SourceDBBytes, dumpDuration, jobID)
 	if err != nil {
 		// SQLITE_BUSY/ENOSPC here would leave a committed artifact with a
 		// 'running' job — bounded retry, then a loud failure record.
 		time.Sleep(500 * time.Millisecond)
 		res, err = r.authDB.Exec(successSQL,
 			result.ArtifactPath, result.SHA256, result.SizeBytes, manifestPath,
-			string(detectedPlatform), verifyStatus, verifyDetail, deps.SourceDBBytes,
-			dumpDuration, jobID)
+			manifestSHA, string(detectedPlatform), verifyStatus, verifyDetail,
+			deps.SourceDBBytes, dumpDuration, jobID)
 	}
 	if err != nil {
 		r.log.Error("job success update failed twice", "job", jobID, "err", err)
@@ -1350,6 +1363,25 @@ func toManifestExts(in []pgclient.Extension) []manifest.PgExtension {
 	out := make([]manifest.PgExtension, 0, len(in))
 	for _, e := range in {
 		out = append(out, manifest.PgExtension{Name: e.Name, Version: e.Version})
+	}
+	return out
+}
+
+func toManifestTableStats(in []pgclient.TableStat) []manifest.TableStat {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]manifest.TableStat, 0, len(in))
+	for _, t := range in {
+		out = append(out, manifest.TableStat{
+			Schema:      t.Schema,
+			Name:        t.Name,
+			RelKind:     t.RelKind,
+			IsPartition: t.IsPartition,
+			EstRows:     t.EstRows,
+			LiveTuples:  t.LiveTuples,
+			SizeBytes:   t.SizeBytes,
+		})
 	}
 	return out
 }

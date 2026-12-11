@@ -36,6 +36,8 @@ import (
 	"github.com/web-casa/supacove/backend/internal/db"
 	"github.com/web-casa/supacove/backend/internal/i18n"
 	"github.com/web-casa/supacove/backend/internal/limiter"
+	"github.com/web-casa/supacove/backend/internal/pgclient"
+	"github.com/web-casa/supacove/backend/internal/verifier"
 	"github.com/web-casa/supacove/backend/internal/web"
 )
 
@@ -70,20 +72,21 @@ type BuildInfo struct {
 }
 
 type Server struct {
-	store         *db.Store
-	auth          *auth.Store
-	cfg           *config.Config
-	key           []byte // application master secret (AES-GCM & legacy v1 CSRF verification)
-	csrfKey       []byte // HKDF-derived subkey dedicated to v2 CSRF HMACs
-	lim           *limiter.Limiter
-	log           *slog.Logger
-	build         BuildInfo
-	started       time.Time
-	runner        *jobs.Runner // backup kernel (Phase 2); may be nil in pure-API tests
-	stagingDir    string
-	webhookClient *http.Client // shared SSRF-bounded client for synchronous webhook tests
-	probeMu       sync.Mutex
-	probeHits     []time.Time
+	store             *db.Store
+	auth              *auth.Store
+	cfg               *config.Config
+	key               []byte // application master secret (AES-GCM & legacy v1 CSRF verification)
+	csrfKey           []byte // HKDF-derived subkey dedicated to v2 CSRF HMACs
+	lim               *limiter.Limiter
+	log               *slog.Logger
+	build             BuildInfo
+	started           time.Time
+	runner            *jobs.Runner // backup kernel (Phase 2); may be nil in pure-API tests
+	stagingDir        string
+	webhookClient     *http.Client // shared SSRF-bounded client for synchronous webhook tests
+	probeMu           sync.Mutex
+	probeHits         []time.Time
+	probeVerifyTarget func(context.Context, *pgclient.ConnInfo) (*verifier.ExternalProbeResult, error)
 }
 
 // recipientFor reads the configured age recipient from settings (protocol B).
@@ -146,7 +149,8 @@ func New(store *db.Store, authStore *auth.Store, cfg *config.Config, key []byte,
 	return &Server{
 		store: store, auth: authStore, cfg: cfg, key: key, csrfKey: csrfKey, lim: lim,
 		log: log, build: build, started: time.Now(),
-		webhookClient: outbox.DeliveryClient(10 * time.Second),
+		webhookClient:     outbox.DeliveryClient(10 * time.Second),
+		probeVerifyTarget: verifier.ProbeExternalTarget,
 	}
 }
 

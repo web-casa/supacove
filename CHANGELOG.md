@@ -4,6 +4,22 @@ All notable changes to SupaCove (formerly supabackup).
 
 ## [Unreleased]
 
+### Added
+- **Deep table, row & object-level restore verification**:
+  - Added strict archive TOC parsing (`pg_restore --list`) with exact restored catalog cross-checks for non-system, non-extension tables (including partitioned parents), views, materialized views, sequences, foreign tables, indexes (failing on invalid/unready indexes), non-internal triggers, routines, extensions, and large objects.
+  - Added catalog-only source per-table baselines (`reltuples` + real-time `pg_stat_all_tables.n_live_tup`, capped at 5,000 tables) and `pg_shdepend`-backed role dependency collection covering schema/routine/sequence/default-ACL grantees, plus `manifest_sha256` integrity verification before restore checks.
+  - Added budgeted per-table row auditing (exact `COUNT(*)` up to `64 MiB`/table, `512 MiB` cumulative, 500 tables; oversized fallback to `pg_stat_all_tables.n_tup_ins` + O(1) `EXISTS`) and silent-empty-table failure detection (`reltuples >= 100 && n_live_tup >= 100 && restored == 0`).
+  - Added optional per-database read-only SQL verification assertions (`GET/PUT /api/databases/{id}/verify-checks`, `truthy`/`non_empty`/`zero_rows`) executed in a hardened `NOSUPERUSER` sandbox (`sb_verify_owner` ownership reassignment + `sb_verify_reader` with `pg_read_all_data`, `BYPASSRLS`, explicit `BEGIN TRANSACTION READ ONLY`, `5s` per-query / `30s` phase timeout).
+  - Added migration `0018_verify_deep_checks.sql`, on-demand `GET /api/tasks/{id}/verify-report` (with lightweight `verifyRows` + `hasVerifyReport` on `Task`), and console UI editors and expandable deep-verification report drawers.
+- **Verifier hardening**:
+  - Replaced substring-based Supabase TOC filtering with strict two-pass structured TOC filtering aligned with `recovery/kit.go`.
+  - Upgraded pre-restore disk budget to incorporate `manifest.Source.PhysicalSizeBytes`, switched `verify_detail` truncation to UTF-8 rune-safe `redact.TruncateRunes`, and clarified `verify.go` terminal status handling.
+- **Extension matrix, dynamic `shared_preload_libraries`, external verification targets & TimescaleDB hooks**:
+  - Preinstalled 6 lightweight PGDG PostgreSQL 19 extensions (`pgvector`, `pg_partman`, `pg_cron`, `hypopg`, `pgaudit`, `pg_repack`) in the default runtime image with build-time `.control` assertions, plus validated `ARG PG_EXTRA_EXTS` and `make image-full` (`postgis-3`, `http`, `hll`, `roaringbitmap`).
+  - Added strict allowlisted dynamic `shared_preload_libraries` (`pg_stat_statements`, `pgaudit`, `pg_cron` with `cron.launch_active_jobs=off` & `cron.max_running_jobs=0`, `auto_explain`) and zero-`initdb` `.control` pre-checks.
+  - Added reusable external PostgreSQL 13+ verification targets (`0019_external_verify_targets.sql`, `GET/POST /api/verify-targets`, `POST /api/verify-targets/{id}/test`, `DELETE /api/verify-targets/{id}`, `GET/PUT /api/databases/{id}/verify-config`) alongside global env fallbacks (`SB_VERIFY_MODE`, `SB_VERIFY_TARGET_URI` / `SB_VERIFY_TARGET_URI_FILE`, `SB_PG_SSLROOTCERT`), explicit data-copy acknowledgement, anti-self-target conflict guards, single-decrypt `auto` routing, ephemeral database-local `NOLOGIN` read-only roles on superuser targets, `DROP DATABASE ... WITH (FORCE)` + instance-scoped orphan sweeps, and TimescaleDB `pre_restore` / `post_restore` hooks with symmetric `_timescaledb_*` internal schema exclusion.
+  - Added console UI management (`VerifyTargetsPanel`), per-database verification routing selectors in `VerifyChecksForm`, and external/preload/TimescaleDB/skipped-check badges in `VerifyReportDrawer`.
+
 ## [0.4.0] — 2026-12-11
 
 ### Added

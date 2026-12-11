@@ -14,7 +14,7 @@ GOBIN_DIR := $(GOBIN_DIR)
 endif
 OAPI := $(GOBIN_DIR)/oapi-codegen
 
-.PHONY: help build backend frontend image release api-gen api-check api-breaking metrics-check e2e docs docs-build docs-preview docs-screenshots dev test lint check clean
+.PHONY: help build backend frontend image image-full release api-gen api-check api-breaking metrics-check e2e docs docs-build docs-preview docs-screenshots dev test lint check clean
 .NOTPARALLEL:
 
 help:
@@ -38,6 +38,15 @@ image: ## Build the release container image (runtime stage, non-root, embedded S
 		--build-arg COMMIT=$(COMMIT) \
 		--build-arg BUILD_DATE=$(DATE) \
 		-t $(IMAGE) .
+
+IMAGE_FULL ?= supacove:local-full
+image-full: ## Build the full container image including PostGIS 3, http, hll & roaringbitmap
+	docker build --target runtime \
+		--build-arg VERSION=$(VERSION) \
+		--build-arg COMMIT=$(COMMIT) \
+		--build-arg BUILD_DATE=$(DATE) \
+		--build-arg PG_EXTRA_EXTS="postgresql-19-postgis-3 postgresql-19-http postgresql-19-hll postgresql-19-roaringbitmap" \
+		-t $(IMAGE_FULL) .
 
 # Standalone-binary distribution: CGO is off (pure-Go SQLite) and the SPA is
 # embedded, so one host cross-compiles the whole matrix into dist/release —

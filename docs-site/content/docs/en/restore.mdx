@@ -6,6 +6,15 @@ description: Recovery kits, standalone restores without the metadata database, a
 import { Callout } from "fumadocs-ui/components/callout";
 import { Step, Steps } from "fumadocs-ui/components/steps";
 
+## Automated deep restore verification (objects, per-table rows & custom SQL assertions)
+
+When automatic verification is enabled (`SB_VERIFY_ENABLED=1`), SupaCove restores every backup into its bundled throwaway PostgreSQL 19 instance (`embedded` route) or a configured external PostgreSQL 13+ target (`external` route) and runs four layers of proof, exposing a bounded structured report at `GET /api/tasks/{id}/verify-report` (lazily expandable from the console's **Recent backups** list):
+
+1. **Archive TOC object-set verification**: strictly parses `pg_restore --list` and cross-checks non-system, non-extension objects against the restored catalogs — tables and partitioned parents, views, materialized views, sequences, foreign tables, indexes (failing on any `NOT indisvalid OR NOT indisready` index), non-internal triggers, routines, extensions, and large objects — after validating `manifest.json` SHA-256 integrity.
+2. **Budgeted per-table row auditing**: counts rows on physical heap tables only (`relkind = 'r'`, including leaf partitions without double-counting partitioned parents). Up to 500 tables (`<= 64 MiB` each, `<= 512 MiB` cumulative, smallest-first) get exact `COUNT(*)`; oversized tables fall back to `pg_stat_all_tables.n_tup_ins` with an O(1) `EXISTS` check whenever `n_tup_ins = 0`.
+3. **Silent-empty-table detection**: backup-time catalog inspection (zero production table scans) captures both `pg_class.reltuples` and real-time `pg_stat_all_tables.n_live_tup`. Any table present in the archive TOC with both `reltuples >= 100` and `n_live_tup >= 100` that restores with `0` rows fails verification (`empty_violation`), catching corrupted/filtered dumps without false positives on legitimately emptied tables.
+4. **Per-database read-only SQL assertions (optional)**: configure up to 20 single-statement `SELECT`/`WITH` checks per database from the Overview database row (shield button) or `PUT /api/databases/{id}/verify-checks` (`truthy`, `non_empty`, `zero_rows`). In **embedded mode**, SupaCove strips superuser ownership (`sb_verify_owner`) and executes assertions as `sb_verify_reader` (`NOSUPERUSER`, `pg_read_all_data`, `BYPASSRLS`); on **external superuser targets**, it uses ephemeral per-run `NOLOGIN` roles (`sbv_<inst8>_<job>_<rand6>_r`) granted `USAGE`/`SELECT` strictly inside the temporary database (never cross-database `pg_read_all_data`). Both modes enforce `BEGIN TRANSACTION READ ONLY`, `statement_timeout = '5s'`, a `30s` total budget, and strip `EVENT TRIGGER` / `SHELL` TOC entries before `pg_restore` to prevent privilege escalation.
+
 ## Routine restore: the recovery kit
 
 In the console's **Backups** view, every succeeded run exposes direct **Recovery kit** and **Download (bucket)** buttons so you can fetch the self-contained `restore-jobN.sh` script and ciphertext archive in one click:
@@ -81,6 +90,17 @@ The manifest is self-describing: backup id (`job-N`, the instance-local id),
 server version, table count, SHA-256, recipient fingerprint; the bucket
 object key's backup UUID lives in the instance metadata database. The SQLite metadata database is NOT a
 prerequisite for recovery.
+
+## Extension matrix, dynamic preloading & external verification targets
+
+The default official image's embedded PostgreSQL 19 verifier ships with standard `contrib` plus **6 lightweight production extensions**: `pgvector` (`vector`), `pg_partman`, `pg_cron`, `hypopg`, `pgaudit`, and `pg_repack`. When a database requires `postgis`, `http`, `hll`, `roaringbitmap`, or `timescaledb`, SupaCove offers two first-class options:
+
+1. **Custom extended image**: build via `make image-full` (or `--build-arg PG_EXTRA_EXTS="postgresql-19-postgis-3 ..."`) to bake heavy PGDG extensions directly into the runtime image.
+2. **External PostgreSQL verification target (recommended for PostGIS / TimescaleDB / pinned PG versions)**: register a dedicated, isolated PostgreSQL 13+ server under **Storage → External verification instances** (or via `/api/verify-targets` and `/api/verify-targets/{id}/test`, or set a global fallback via `SB_VERIFY_TARGET_URI` / `SB_VERIFY_TARGET_URI_FILE`), then choose `auto`, `embedded`, or `external` and bind a target per database from the **Overview → database row (shield button)** or `GET/PUT /api/databases/{id}/verify-config`:
+   - **Single decrypt & zero wasted `initdb`**: in `auto` mode, SupaCove decrypts once, parses the archive TOC, checks embedded `.control` files without booting a local cluster, and routes directly to the external server if any extension or major version cannot be satisfied locally.
+   - **Dynamic `shared_preload_libraries` (strict allowlist)**: embedded runs automatically preload `pg_stat_statements`, `pgaudit`, `pg_cron`, and `auto_explain` only when referenced by the archive, and force `cron.launch_active_jobs=off` + `cron.max_running_jobs=0` so restored `cron.job` rows can never execute.
+   - **External isolation & zero residue**: each run creates an instance-scoped temporary database (`sb_verify_<inst8>_<job>_<ts>_<rand6>`), restores with `--no-owner --no-acl --no-tablespaces` (explicitly surfaced as `checksSkipped: ["acl"]` in the report), uses ephemeral database-local `NOLOGIN` roles on superuser targets (never `pg_read_all_data`), force-drops the database and roles in `defer`, and sweeps >1h orphans belonging to this instance on startup.
+   - **TimescaleDB restore hooks**: on superuser external targets, SupaCove automatically installs the matching `timescaledb` version and brackets `pg_restore` with `SELECT timescaledb_pre_restore()` and `SELECT timescaledb_post_restore()`, symmetrically excluding `_timescaledb_*` internal schemas across inspection and deep verification.
 
 ## Key incidents (four cases)
 

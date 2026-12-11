@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { CalendarClock, Pause, Play, Trash2 } from "lucide-react";
+import { CalendarClock, Pause, Play, ShieldCheck, Trash2 } from "lucide-react";
 import { api, type OverviewEntry, type Task } from "../api/client";
 import { useI18n } from "../i18n";
 import { errorMessage } from "../lib/format";
@@ -13,6 +13,7 @@ import {
 import { useToast } from "../lib/toast";
 import { RunPulse } from "./RunPulse";
 import { ScheduleForm } from "./ScheduleForm";
+import { VerifyChecksForm } from "./VerifyChecksForm";
 import { Badge, StatusBadge } from "./ui/Badge";
 import { Beacon } from "./ui/Beacon";
 import { Button } from "./ui/Button";
@@ -26,16 +27,20 @@ interface Props {
   /** This database's tasks, newest first. */
   tasks: Task[];
   scheduleOpen: boolean;
+  verifyChecksOpen: boolean;
   onToggleSchedule: () => void;
-  onCloseSchedule: () => void;
+  onToggleVerifyChecks: () => void;
+  onCloseDrawer: () => void;
 }
 
 export function DatabaseRow({
   entry,
   tasks,
   scheduleOpen,
+  verifyChecksOpen,
   onToggleSchedule,
-  onCloseSchedule,
+  onToggleVerifyChecks,
+  onCloseDrawer,
 }: Props) {
   const qc = useQueryClient();
   const toast = useToast();
@@ -70,7 +75,7 @@ export function DatabaseRow({
 
   return (
     <div
-      className={`trow-group tone-${stripe}${scheduleOpen ? " trow-open" : ""}`}
+      className={`trow-group tone-${stripe}${scheduleOpen || verifyChecksOpen ? " trow-open" : ""}`}
       role="rowgroup"
     >
       <div className="trow" role="row">
@@ -146,6 +151,14 @@ export function DatabaseRow({
             tip={t("dbrow.scheduleTip")}
             onClick={onToggleSchedule}
           />
+          <Button
+            variant="ghost"
+            size="sm"
+            icon={ShieldCheck}
+            aria-expanded={verifyChecksOpen}
+            tip={t("dbrow.verifyChecksTip")}
+            onClick={onToggleVerifyChecks}
+          />
           <ConfirmButton
             icon={Trash2}
             tip={t("dbrow.removeTip")}
@@ -165,7 +178,14 @@ export function DatabaseRow({
         <ScheduleForm
           databaseId={entry.databaseId}
           name={entry.name}
-          onDone={onCloseSchedule}
+          onDone={onCloseDrawer}
+        />
+      )}
+      {verifyChecksOpen && (
+        <VerifyChecksForm
+          databaseId={entry.databaseId}
+          name={entry.name}
+          onDone={onCloseDrawer}
         />
       )}
     </div>

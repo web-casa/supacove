@@ -87,9 +87,23 @@ type Deps struct {
 	// stay distinguishable from a legacy manifest that lacks the field
 	// (review round-2 R2-P1-02 — omitempty turned known-zero into unknown).
 	// Consumers use HasTableCount to tell them apart.
-	TableCount                int64  `json:"tableCount"`
-	StandardConformingStrings string `json:"standardConformingStrings,omitempty"`
-	DefaultToastCompression   string `json:"defaultToastCompression,omitempty"`
+	TableCount                int64       `json:"tableCount"`
+	TableStats                []TableStat `json:"tableStats,omitempty"`
+	TableStatsTruncated       bool        `json:"tableStatsTruncated,omitempty"`
+	StandardConformingStrings string      `json:"standardConformingStrings,omitempty"`
+	DefaultToastCompression   string      `json:"defaultToastCompression,omitempty"`
+}
+
+// TableStat mirrors pgclient.TableStat without importing it here. Collected
+// from source system catalogs before pg_dump starts (not in pg_dump's snapshot).
+type TableStat struct {
+	Schema      string `json:"schema"`
+	Name        string `json:"name"`
+	RelKind     string `json:"relKind"`
+	IsPartition bool   `json:"isPartition,omitempty"`
+	EstRows     int64  `json:"estRows"`
+	LiveTuples  int64  `json:"liveTuples"`
+	SizeBytes   int64  `json:"sizeBytes"`
 }
 
 // PgExtension mirrors pgclient.Extension without importing it here.

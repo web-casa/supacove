@@ -50,9 +50,12 @@ type Result struct {
 	Status        Status
 	Detail        string
 	TablesFound   int64
+	RowsFound     int64
 	Duration      time.Duration
 	ErrorMessage  string
-	ServerVersion string // version() of the embedded instance (profile evidence)
+	ServerVersion string // version() of the verifier PG instance (profile evidence)
+	Profile       string // explicit profile label (e.g. "embedded-local:19.0" or "external:17 (staging)")
+	Report        *VerifyReport
 }
 
 // Pass returns true when the verification succeeded.
@@ -165,6 +168,28 @@ type Input struct {
 	// Roles lists dependency roles from the manifest; non-system roles are
 	// pre-created NOLOGIN NOSUPERUSER before pg_restore so ACL grants succeed.
 	Roles []string
+	// SourcePhysicalBytes is the source database's pg_database_size at dump time
+	// (0 = unknown), used to size the pre-restore disk budget accurately (Pi P1-3).
+	SourcePhysicalBytes int64
+	// HasLargeObjects / HasForeignTables mirror manifest.Dependencies flags.
+	HasLargeObjects  bool
+	HasForeignTables bool
+	// SourceTables holds per-table catalog metadata recorded at backup time
+	// (used for silent-empty-table detection and row-count context).
+	SourceTables []SourceTableBaseline
+	// SQLChecks holds optional per-database read-only SQL verification assertions.
+	SQLChecks []SQLCheck
+	// JobID identifies the backup job being verified (used to scope external temp DB names).
+	JobID int64
+	// VerifyMode controls embedded vs external routing ("auto" | "embedded" | "external").
+	VerifyMode string
+	// ExternalTarget configures the external PostgreSQL verifier target (per-DB or global fallback).
+	ExternalTarget *ExternalTarget
+	// ExpectedExtensionVersions maps extension name -> version recorded in the manifest
+	// (used for TimescaleDB exact-version compatibility checks).
+	ExpectedExtensionVersions map[string]string
+	// ManagedConns lists all active managed databases for anti-self-target checks.
+	ManagedConns []*pgclient.ConnInfo
 	// Timeout bounds the entire verification (wall time).
 	Timeout time.Duration
 }
@@ -204,21 +229,48 @@ func (v *Verifier) Verify(ctx context.Context, input Input) (res Result) {
 		return fail(StatusFailed, "no ciphertext path provided")
 	}
 
-	// 0) Fast pre-initdb major-version & PG 19 compatibility check (Pi P2-3 & P0-1):
-	// avoid burning disk/CPU on decryption and initdb when the embedded binary
-	// cannot verify this archive.
+	mode := strings.TrimSpace(input.VerifyMode)
+	if mode == "" {
+		mode = "auto"
+	}
+	if mode == "external" && input.ExternalTarget == nil {
+		return fail(StatusUnsupported, "external verification mode requested but no external verification target is configured")
+	}
+
+	// 0) Fast pre-initdb major-version, PG 19 scs=off, & zero-initdb .control
+	// compatibility check (Pi P2-3, P0-1, P1-7; Codex P2-4): in `auto` mode,
+	// stay on embedded PG whenever compatible and route to ExternalTarget only
+	// when embedded cannot satisfy version/scs/extension/TimescaleDB requirements;
+	// explicit `external` mode always routes to ExternalTarget.
+	willRunExternal := mode == "external"
 	reqMajor := max(input.SourceMajor, input.MinRestoreMajor)
 	binMajor := v.binaryMajor(ctx, minimalEnv(v.baseDir))
+	embeddedIncompat := ""
 	if binMajor > 0 {
 		if reqMajor > 0 && reqMajor > binMajor {
-			return fail(StatusUnsupported,
-				"embedded PG %d cannot verify archive requiring PostgreSQL >= %d", binMajor, reqMajor)
-		}
-		if binMajor >= 19 && strings.EqualFold(strings.TrimSpace(input.StandardConformingStrings), "off") &&
+			embeddedIncompat = fmt.Sprintf("embedded PG %d cannot verify archive requiring PostgreSQL >= %d", binMajor, reqMajor)
+		} else if binMajor >= 19 && strings.EqualFold(strings.TrimSpace(input.StandardConformingStrings), "off") &&
 			input.ClientMajor > 0 && input.ClientMajor < 19 {
-			return fail(StatusUnsupported,
+			embeddedIncompat = fmt.Sprintf(
 				"embedded PG %d permanently enforces standard_conforming_strings=on and cannot safely verify an archive dumped by pg_dump %d from a server with standard_conforming_strings=off; re-dump with pg_dump >= 19 or set standard_conforming_strings=on",
 				binMajor, input.ClientMajor)
+		}
+	}
+	if embeddedIncompat != "" {
+		if mode == "embedded" || input.ExternalTarget == nil {
+			return fail(StatusUnsupported, "%s", embeddedIncompat)
+		}
+		willRunExternal = true
+	}
+
+	availExts := EmbeddedAvailableExtensions(v.pgBin)
+	if !willRunExternal && mode == "auto" && input.ExternalTarget != nil {
+		for _, ext := range input.ExpectedExtensions {
+			e := strings.TrimSpace(ext)
+			if e == "timescaledb" || (availExts != nil && !availExts[e]) {
+				willRunExternal = true
+				break
+			}
 		}
 	}
 
@@ -230,36 +282,9 @@ func (v *Verifier) Verify(ctx context.Context, input Input) (res Result) {
 	}
 	dataDir := filepath.Join(workDir, "pgdata")
 	sockDir := filepath.Join(workDir, "pgsock")
-	sockDirPrepared := false
 	fallbackSockDir := ""
-	// Unix-domain sockets are capped at 107 bytes INCLUDING the socket name
-	// postgres creates (.s.PGSQL.5432) — a deeply nested base directory
-	// would make every verification fail at startup. Fall back to a short
-	// temp-dir socket location when the natural path cannot fit.
-	if len(sockDir)+len("/.s.PGSQL.5432") > 100 {
-		fallback, ferr := os.MkdirTemp("", "sbv-sock-")
-		if ferr != nil {
-			os.RemoveAll(workDir)
-			return fail(StatusFailed, "socket path %s exceeds the 107-byte unix-socket limit and the short-path fallback failed: %v", sockDir, ferr)
-		}
-		sockDir = fallback
-		fallbackSockDir = fallback
-		sockDirPrepared = true
-	}
 	plainPath := filepath.Join(workDir, "plaintext.dump")
-	if err := os.Mkdir(dataDir, 0o700); err != nil {
-		if fallbackSockDir != "" {
-			_ = os.RemoveAll(fallbackSockDir)
-		}
-		os.RemoveAll(workDir) // partial creation must not leak the first dir (P1-06)
-		return fail(StatusFailed, "create %s: %v", dataDir, err)
-	}
-	if !sockDirPrepared {
-		if err := os.Mkdir(sockDir, 0o700); err != nil {
-			os.RemoveAll(workDir)
-			return fail(StatusFailed, "create %s: %v", sockDir, err)
-		}
-	}
+
 	// Cleanup on every exit path. Order: stop the instance FIRST (with its
 	// own bounded context, independent of the run context that may already
 	// be canceled), remove the plaintext next, then the workdir (and any
@@ -304,22 +329,100 @@ func (v *Verifier) Verify(ctx context.Context, input Input) (res Result) {
 	if err := hashFile(ctx, input.CiphertextPath, input.SHA256Hex); err != nil {
 		return fail(StatusFailed, "ciphertext check: %v", err)
 	}
-	// 2) Disk budget (phase-5 review P1-06): the restore peak needs the
-	// plaintext dump AND a PG data directory of roughly that size. Refuse —
-	// before touching anything — when free space cannot cover 2× the
-	// ciphertext plus a floor margin.
-	if err := checkDiskBudget(v.baseDir, input.CiphertextPath); err != nil {
-		return fail(StatusFailed, "disk budget: %v", err)
+	// 2) Disk budget (phase-5 review P1-06, Pi P1-3): external runs only need
+	// room for the decrypted plaintext dump locally; embedded runs also need
+	// space for the local throwaway PG data directory.
+	if willRunExternal {
+		if err := checkExternalDiskBudget(v.baseDir, input.CiphertextPath); err != nil {
+			return fail(StatusFailed, "disk budget: %v", err)
+		}
+	} else {
+		if err := checkDiskBudget(v.baseDir, input.CiphertextPath, input.SourcePhysicalBytes); err != nil {
+			return fail(StatusFailed, "disk budget: %v", err)
+		}
 	}
 
-	// 3) Decrypt into the restricted temp file (0600 by umask-enforced mode).
+	// 3) Decrypt ONCE into the restricted temp file (0600 by explicit mode; Pi P1-7).
 	if err := decryptToFile(ctx, input.Identity, input.CiphertextPath, plainPath); err != nil {
 		return fail(StatusFailed, "age decrypt: %v", err)
 	}
 
+	// 3b) Parse archive TOC ONCE via `pg_restore --list` before initdb/routing so
+	// both embedded dynamic preload and auto->external routing see the full union
+	// of manifest + TOC extensions without a second decrypt or initdb (Pi P1-7).
+	// Uses a 16 MiB non-truncating output cap so large catalogs never silently
+	// drop TOC entries or bypass EVENT TRIGGER filtering (Codex P1-1, P2-2).
+	var parsedTOC *ParsedTOC
+	tocRaw, tocErr := v.runOutputStrict(ctx, env, maxStructuredOutputBytes, "pg_restore", "--list", plainPath)
+	if errors.Is(tocErr, errOutputTruncated) {
+		return fail(StatusFailed, "archive TOC exceeded %d bytes safety limit; refusing to restore without complete TOC filtering", maxStructuredOutputBytes)
+	}
+	if tocErr == nil {
+		parsedTOC = ParseTOC(tocRaw)
+	}
+	allExts := unionExtensions(input.ExpectedExtensions, parsedTOC)
+	hasTimescale := false
+	for _, ext := range allExts {
+		if strings.TrimSpace(ext) == "timescaledb" {
+			hasTimescale = true
+			break
+		}
+	}
+
+	if !willRunExternal && mode == "auto" && input.ExternalTarget != nil {
+		if hasTimescale {
+			willRunExternal = true
+		} else if availExts != nil {
+			for _, ext := range allExts {
+				if !availExts[strings.TrimSpace(ext)] {
+					willRunExternal = true
+					break
+				}
+			}
+		}
+	}
+	if willRunExternal {
+		return v.verifyExternalWithPlaintext(ctx, start, input, workDir, plainPath, parsedTOC, tocRaw, *input.ExternalTarget)
+	}
+	if hasTimescale {
+		return fail(StatusUnsupported,
+			"embedded PostgreSQL verifier does not support TimescaleDB pre/post_restore hooks; configure a superuser External Verification Target")
+	}
+
+	// Embedded PostgreSQL path: prepare dataDir and short unix socket path.
+	sockDirPrepared := false
+	// Unix-domain sockets are capped at 107 bytes INCLUDING the socket name
+	// postgres creates (.s.PGSQL.5432) — a deeply nested base directory
+	// would make every verification fail at startup. Fall back to a short
+	// temp-dir socket location when the natural path cannot fit.
+	if len(sockDir)+len("/.s.PGSQL.5432") > 100 {
+		fallback, ferr := os.MkdirTemp("", "sbv-sock-")
+		if ferr != nil {
+			return fail(StatusFailed, "socket path %s exceeds the 107-byte unix-socket limit and the short-path fallback failed: %v", sockDir, ferr)
+		}
+		sockDir = fallback
+		fallbackSockDir = fallback
+		sockDirPrepared = true
+	}
+	if err := os.Mkdir(dataDir, 0o700); err != nil {
+		return fail(StatusFailed, "create %s: %v", dataDir, err)
+	}
+	if !sockDirPrepared {
+		if err := os.Mkdir(sockDir, 0o700); err != nil {
+			return fail(StatusFailed, "create %s: %v", sockDir, err)
+		}
+	}
+
+	preloadLibs, preloadGUCs := resolvePreloadOptions(ctx, v.pgBin, env, allExts)
 	pgOpts := fmt.Sprintf(
 		"-c listen_addresses= -c unix_socket_directories='%s' -c fsync=off -c synchronous_commit=off",
 		strings.ReplaceAll(sockDir, "'", "''"))
+	if len(preloadLibs) > 0 {
+		pgOpts += fmt.Sprintf(" -c shared_preload_libraries='%s'", strings.Join(preloadLibs, ","))
+		for _, guc := range preloadGUCs {
+			pgOpts += " -c " + guc
+		}
+	}
 	connStr := fmt.Sprintf("host=%s user=verifier dbname=postgres", pgclient.QuoteConninfo(sockDir))
 
 	// 4) initdb (PG 18+ enables data checksums by default; disable on the
@@ -386,8 +489,12 @@ func (v *Verifier) Verify(ctx context.Context, input Input) (res Result) {
 			return fail(StatusFailed, "extension availability check: %v", err)
 		}
 		if len(missing) > 0 {
+			hint := ""
+			if input.ExternalTarget == nil {
+				hint = " (configure an External Verification Target or build the full SupaCove image with PG_EXTRA_EXTS)"
+			}
 			return fail(StatusUnsupported,
-				"embedded PG instance cannot provide required extensions: %s", strings.Join(missing, ", "))
+				"embedded PG instance cannot provide required extensions: %s%s", strings.Join(missing, ", "), hint)
 		}
 	}
 
@@ -399,14 +506,39 @@ func (v *Verifier) Verify(ctx context.Context, input Input) (res Result) {
 		}
 	}
 
-	// 7) pg_restore --exit-on-error (with Supabase profile TOC filtering when applicable).
-	restoreArgs := []string{"--dbname=" + connStr, "--exit-on-error", "--no-owner"}
-	if input.Platform == "supabase" {
-		tocPath, terr := v.filteredSupabaseTOC(ctx, env, workDir, plainPath)
-		if terr != nil {
-			return fail(StatusFailed, "supabase TOC filter: %v", terr)
+	// 7) Reuse the archive TOC parsed in step 3b (snapshot-consistent object
+	// baseline + EVENT TRIGGER / SHELL stripping + strict Supabase ACL filtering;
+	// Pi P0-1, P1-1, P2-3; Codex P1-1), then run `pg_restore --exit-on-error --no-owner`.
+	var skippedTOC int
+	var skippedUnsafeTOC int
+	restoreArgs := []string{"--dbname=" + connStr, "--exit-on-error", "--no-owner", "--no-tablespaces"}
+	if tocErr != nil {
+		if input.Platform == "supabase" {
+			return fail(StatusFailed, "supabase TOC filter: %v", tocErr)
 		}
-		if tocPath != "" {
+		// Non-Supabase: let the actual pg_restore invocation below surface the
+		// canonical archive error (also keeps fault-injection stub tests consistent).
+	} else if parsedTOC != nil && parsedTOC.Parsed {
+		filtered, skippedSupa, skippedUnsafe := FilterRestoreTOC(parsedTOC, tocRaw, input.Platform == "supabase")
+		skippedTOC = skippedSupa
+		skippedUnsafeTOC = skippedUnsafe
+		if skippedSupa > 0 || skippedUnsafe > 0 {
+			tocPath := filepath.Join(workDir, "restore.toc")
+			if werr := os.WriteFile(tocPath, []byte(filtered), 0o600); werr != nil {
+				return fail(StatusFailed, "restore TOC filter: %v", werr)
+			}
+			restoreArgs = append(restoreArgs, "--use-list="+tocPath)
+		}
+	} else {
+		// Line-level safety fallback when TOC contained an exotic descriptor
+		// (Codex Review P1-1): still strip any EVENT TRIGGER / SHELL entries.
+		filtered, skippedUnsafe := StripUnsafeTOCLines(tocRaw)
+		skippedUnsafeTOC = skippedUnsafe
+		if skippedUnsafe > 0 {
+			tocPath := filepath.Join(workDir, "restore.toc")
+			if werr := os.WriteFile(tocPath, []byte(filtered), 0o600); werr != nil {
+				return fail(StatusFailed, "restore TOC filter: %v", werr)
+			}
 			restoreArgs = append(restoreArgs, "--use-list="+tocPath)
 		}
 	}
@@ -415,9 +547,10 @@ func (v *Verifier) Verify(ctx context.Context, input Input) (res Result) {
 		return fail(StatusFailed, "pg_restore: %v (target may be partially restored; instance is discarded)", err)
 	}
 
-	// 8) Expected-object-set check: restored user tables vs manifest count;
-	// restored extensions vs manifest list. Zero-error restore alone does
-	// NOT prove the object set survived (P1-08).
+	// 8) Expected-object-set, row-level & custom SQL verification:
+	// First keep the legacy table-count & installed-extension baseline checks,
+	// then run deep catalog inventory, bounded per-table row verification,
+	// silent-empty-table detection, and sandboxed read-only SQL checks.
 	tables, err := v.countTables(ctx, env, sockDir)
 	if err != nil {
 		return fail(StatusFailed, "consistency check: %v", err)
@@ -427,6 +560,7 @@ func (v *Verifier) Verify(ctx context.Context, input Input) (res Result) {
 			"object-set mismatch: manifest declares %d user tables, restore produced %d",
 			input.ExpectedTables, tables)
 	}
+	extInstalled := len(input.ExpectedExtensions)
 	if len(input.ExpectedExtensions) > 0 {
 		missing, err := v.missingInstalledExtensions(ctx, env, sockDir, input.ExpectedExtensions)
 		if err != nil {
@@ -436,41 +570,116 @@ func (v *Verifier) Verify(ctx context.Context, input Input) (res Result) {
 			return fail(StatusFailed, "extensions missing after restore: %s", strings.Join(missing, ", "))
 		}
 	}
+
+	cat, err := v.collectRestoredCatalog(ctx, env, sockDir)
+	if err != nil {
+		return fail(StatusFailed, "deep catalog audit: %v", err)
+	}
+	// Strip superuser ownership from restored objects and provision unprivileged
+	// sb_verify_reader BEFORE any table row scans or custom SQL assertions so
+	// neither ON SELECT rules nor views/SECURITY DEFINER functions can escalate
+	// to superuser (Pi Review P0-1, P1-2, P1-3).
+	if len(cat.tables) > 0 || len(input.SQLChecks) > 0 {
+		if err := v.hardenRestoredSandbox(ctx, env, sockDir); err != nil {
+			return fail(StatusFailed, "harden read-only verification sandbox: %v", err)
+		}
+	}
+	rowAudit, err := v.collectRestoredRowCounts(ctx, env, sockDir)
+	if err != nil {
+		return fail(StatusFailed, "row-count audit: %v", err)
+	}
+	var sqlResults []SQLCheckResult
+	if len(input.SQLChecks) > 0 {
+		sqlResults, err = v.runSQLChecks(ctx, env, sockDir, input.SQLChecks)
+		if err != nil {
+			return fail(StatusFailed, "custom SQL checks: %v", err)
+		}
+	}
+
+	report, deepFailures := evaluateDeepChecks(parsedTOC, skippedTOC, cat, rowAudit, input, extInstalled, sqlResults)
+	report.VerifierMode = "embedded"
+	report.PreloadedLibraries = preloadLibs
+	if skippedUnsafeTOC > 0 {
+		report.ChecksSkipped = append(report.ChecksSkipped, "event_trigger")
+		report.Warnings = append(report.Warnings, fmt.Sprintf("stripped %d EVENT TRIGGER / SHELL TOC entr(y/ies) during restore verification for safety", skippedUnsafeTOC))
+	}
+	if !report.TOCParsed && report.Objects.TablesRestored == 0 && tables > 0 {
+		report.Objects.TablesRestored = int(tables)
+	}
 	serverVersion := v.serverVersion(ctx, env, sockDir)
+	profile := ProfileName(serverVersion)
+	if len(deepFailures) > 0 {
+		msg := strings.Join(deepFailures, "; ")
+		return Result{
+			Status:        StatusFailed,
+			Detail:        msg,
+			ErrorMessage:  msg,
+			TablesFound:   tables,
+			RowsFound:     report.Rows.TotalRestored,
+			Duration:      time.Since(start),
+			ServerVersion: serverVersion,
+			Profile:       profile,
+			Report:        report,
+		}
+	}
 
 	// The deferred cleanup stops the instance; a failure there downgrades
 	// the result and preserves the workdir (see the deferred func above).
 	res = Result{
 		Status:        StatusVerified,
 		TablesFound:   tables,
+		RowsFound:     report.Rows.TotalRestored,
 		Duration:      time.Since(start),
 		ServerVersion: serverVersion,
-		Detail:        verifiedDetail(input, tables, serverVersion),
+		Profile:       profile,
+		Detail:        verifiedDetail(input, tables, serverVersion, report),
+		Report:        report,
 	}
 	return res
 }
 
-// verifiedDetail states EXACTLY what was proven. The count check proves
-// the TABLE COUNT, not the full object set — object names, views, routines
-// and roles are NOT compared (no TOC capture yet), and the wording must not
-// overclaim (round-3 P1-08). Legacy manifests without tableCount say so
-// explicitly.
-func verifiedDetail(input Input, tables int64, serverVersion string) string {
-	scope := "pg_restore completed without SQL errors"
-	if input.ExpectedTables >= 0 {
-		scope = fmt.Sprintf("manifest-declared table count matched (%d user tables)", input.ExpectedTables)
+// verifiedDetail states EXACTLY what was proven without overclaiming.
+func verifiedDetail(input Input, tables int64, serverVersion string, rep *VerifyReport) string {
+	var parts []string
+	if rep != nil && rep.TOCParsed {
+		parts = append(parts, fmt.Sprintf("archive TOC matched (%d/%d tables, %d/%d views, %d/%d matviews, %d/%d sequences, %d indexes [%d invalid], %d/%d triggers, %d/%d routines)",
+			rep.Objects.TablesRestored, rep.Objects.TablesExpected,
+			rep.Objects.ViewsRestored, rep.Objects.ViewsExpected,
+			rep.Objects.MatViewsRestored, rep.Objects.MatViewsExpected,
+			rep.Objects.SequencesRestored, rep.Objects.SequencesExpected,
+			rep.Objects.IndexesRestored, rep.Objects.InvalidIndexes,
+			rep.Objects.TriggersRestored, rep.Objects.TriggersExpected,
+			rep.Objects.RoutinesRestored, rep.Objects.RoutinesExpected))
 		if len(input.ExpectedExtensions) > 0 {
-			scope += fmt.Sprintf(" and %d declared extensions present", len(input.ExpectedExtensions))
+			parts = append(parts, fmt.Sprintf("%d declared extensions present", len(input.ExpectedExtensions)))
 		}
-		scope += "; object NAMES beyond the table count were not compared (no TOC capture)"
+		if rep.Rows.ExactCountedTables > 0 || rep.Rows.StatCountedTables > 0 {
+			parts = append(parts, fmt.Sprintf("%d rows verified across %d exact + %d stat-audited physical tables",
+				rep.Rows.TotalRestored, rep.Rows.ExactCountedTables, rep.Rows.StatCountedTables))
+		}
+		if rep.Objects.LargeObjectsExpected > 0 || rep.Objects.LargeObjectsRestored > 0 {
+			parts = append(parts, fmt.Sprintf("%d large objects", rep.Objects.LargeObjectsRestored))
+		}
+		if len(rep.SQLChecks) > 0 {
+			parts = append(parts, fmt.Sprintf("%d/%d custom SQL checks passed", len(rep.SQLChecks), len(rep.SQLChecks)))
+		}
+	} else if input.ExpectedTables >= 0 {
+		s := fmt.Sprintf("manifest-declared table count matched (%d user tables)", input.ExpectedTables)
+		if len(input.ExpectedExtensions) > 0 {
+			s += fmt.Sprintf(" and %d declared extensions present", len(input.ExpectedExtensions))
+		}
+		s += "; archive TOC object names unavailable (fallback mode)"
+		parts = append(parts, s)
 	} else {
-		scope += fmt.Sprintf("; %d user tables restored", tables)
-		scope += "; table-count cross-check unavailable (manifest carries no tableCount — legacy manifest)"
+		parts = append(parts, fmt.Sprintf("pg_restore completed without SQL errors; %d user tables restored; table-count cross-check unavailable (legacy manifest)", tables))
+	}
+	if rep != nil && len(rep.PreloadedLibraries) > 0 {
+		parts = append(parts, "preloaded "+strings.Join(rep.PreloadedLibraries, ","))
 	}
 	if len(input.Roles) > 0 {
-		scope += "; manifest dependency roles pre-created as NOLOGIN NOSUPERUSER"
+		parts = append(parts, "manifest dependency roles pre-created as NOLOGIN NOSUPERUSER")
 	}
-	return fmt.Sprintf("restored into embedded PostgreSQL (%s): %s", ProfileName(serverVersion), scope)
+	return fmt.Sprintf("restored into embedded PostgreSQL (%s): %s", ProfileName(serverVersion), strings.Join(parts, "; "))
 }
 
 // joinDetail appends an annotation to a detail string.
@@ -482,10 +691,10 @@ func joinDetail(detail, annotation string) string {
 }
 
 // checkDiskBudget refuses to start when free space on the verifier base
-// directory cannot cover the restore peak: the plaintext dump (which can be
-// much larger than the compressed ciphertext) plus a PG data directory of
-// comparable size. Budget: 2× the ciphertext size + 256 MiB floor.
-func checkDiskBudget(baseDir, ciphertextPath string) error {
+// directory cannot cover the restore peak: the plaintext dump plus a PG data
+// directory of ~1.5× source physical size (or >= 2× ciphertext when physical
+// size is unknown) plus a 256 MiB floor margin (Pi Review P1-3).
+func checkDiskBudget(baseDir, ciphertextPath string, sourcePhysicalBytes int64) error {
 	var st syscall.Statfs_t
 	if err := syscall.Statfs(baseDir, &st); err != nil {
 		return err
@@ -503,6 +712,12 @@ func checkDiskBudget(baseDir, ciphertextPath string) error {
 		return fmt.Errorf("artifact size %d is negative", size)
 	}
 	need := uint64(size)*2 + 256<<20
+	if sourcePhysicalBytes > 0 {
+		physNeed := uint64(sourcePhysicalBytes) + uint64(sourcePhysicalBytes)/2 + 256<<20
+		if physNeed > need {
+			need = physNeed
+		}
+	}
 	if free < need {
 		return fmt.Errorf("insufficient free space for verification: %d bytes available, need ~%d (plaintext + throwaway instance)", free, need)
 	}
@@ -664,8 +879,10 @@ func (v *Verifier) precreateRoles(ctx context.Context, env []string, sockDir str
 		if role == "" || len(role) > 128 {
 			continue
 		}
-		if strings.EqualFold(role, "postgres") || strings.EqualFold(role, "verifier") ||
-			strings.EqualFold(role, "PUBLIC") || strings.HasPrefix(strings.ToLower(role), "pg_") {
+		if strings.EqualFold(role, "verifier") ||
+			strings.EqualFold(role, "PUBLIC") ||
+			strings.HasPrefix(strings.ToLower(role), "pg_") ||
+			strings.HasPrefix(strings.ToLower(role), "sb_verify_") {
 			continue
 		}
 		if strings.ContainsAny(role, "\x00\r\n") {
@@ -708,27 +925,6 @@ func (v *Verifier) embeddedMajor(ctx context.Context, env []string, sockDir stri
 	}
 	n, _ := strconv.Atoi(strings.TrimSpace(out))
 	return n
-}
-
-func (v *Verifier) filteredSupabaseTOC(ctx context.Context, env []string, workDir, plainPath string) (string, error) {
-	toc, err := v.runOutput(ctx, env, "pg_restore", "--list", plainPath)
-	if err != nil {
-		return "", err
-	}
-	var out strings.Builder
-	for line := range strings.SplitSeq(toc, "\n") {
-		if strings.Contains(line, " ACL graphql_public FUNCTION graphql(") ||
-			strings.Contains(line, " ACL graphql_public FUNCTION get_schema_version(") {
-			continue
-		}
-		out.WriteString(line)
-		out.WriteByte('\n')
-	}
-	tocPath := filepath.Join(workDir, "restore.toc")
-	if err := os.WriteFile(tocPath, []byte(out.String()), 0o600); err != nil {
-		return "", err
-	}
-	return tocPath, nil
 }
 
 // hashFile streams the file and compares it to the expected hex digest,
@@ -842,7 +1038,34 @@ func minimalEnv(home string) []string {
 	return env
 }
 
-const userTablesSQL = `SELECT count(*) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema','pg_toast')`
+// checkExternalDiskBudget checks local free space when restoring to an external
+// PostgreSQL server: only the decrypted plaintext dump lives on local disk
+// (plus a 128 MiB margin).
+func checkExternalDiskBudget(baseDir, ciphertextPath string) error {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(baseDir, &st); err != nil {
+		return err
+	}
+	if st.Bsize <= 0 {
+		return fmt.Errorf("statfs reported non-positive block size %d", st.Bsize)
+	}
+	free := st.Bavail * uint64(st.Bsize)
+	info, err := os.Stat(ciphertextPath)
+	if err != nil {
+		return err
+	}
+	size := info.Size()
+	if size < 0 {
+		return fmt.Errorf("artifact size %d is negative", size)
+	}
+	need := uint64(size) + 128<<20
+	if free < need {
+		return fmt.Errorf("insufficient free space for external verification plaintext: %d bytes available, need ~%d", free, need)
+	}
+	return nil
+}
+
+const userTablesSQL = `SELECT count(*) FROM pg_tables WHERE schemaname NOT IN (` + pgclient.ExcludedInternalSchemasSQL + `)`
 
 // countTables returns the number of user tables in the restored database.
 func (v *Verifier) countTables(ctx context.Context, env []string, sockDir string) (int64, error) {
@@ -947,11 +1170,28 @@ func (b *boundedBuffer) String() string {
 	return s
 }
 
+const maxStructuredOutputBytes = 16 << 20
+
+var errOutputTruncated = errors.New("command stdout exceeded maximum buffer limit")
+
 // runOutput executes a command with the whitelisted environment and returns
-// its trimmed, bounded combined stdout/stderr. Commands run in their own
-// process group with a bounded WaitDelay so grandchildren cannot hold pipes
-// open indefinitely on timeout/cancellation.
+// its trimmed, bounded STDOUT ONLY (separating stderr so psql NOTICE/WARNING
+// lines can never pollute table counts, catalog rows, or SQL assertion outputs;
+// Pi Review P1-4). On non-zero exit, stderr (or stdout fallback) is included in
+// the returned error.
 func (v *Verifier) runOutput(ctx context.Context, env []string, name string, args ...string) (string, error) {
+	out, _, err := v.runOutputCap(ctx, env, 256*1024, false, name, args...)
+	return out, err
+}
+
+// runOutputStrict executes a command with a larger explicit stdout cap and
+// returns errOutputTruncated if output exceeds maxBytes (Codex P1-1, P2-2).
+func (v *Verifier) runOutputStrict(ctx context.Context, env []string, maxBytes int, name string, args ...string) (string, error) {
+	out, _, err := v.runOutputCap(ctx, env, maxBytes, true, name, args...)
+	return out, err
+}
+
+func (v *Verifier) runOutputCap(ctx context.Context, env []string, maxBytes int, failOnTruncate bool, name string, args ...string) (string, bool, error) {
 	full := filepath.Join(v.pgBin, name)
 	cmd := exec.CommandContext(ctx, full, args...)
 	cmd.Env = env
@@ -963,13 +1203,21 @@ func (v *Verifier) runOutput(ctx context.Context, env []string, name string, arg
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 	cmd.WaitDelay = 5 * time.Second
-	bb := newBoundedBuffer(64 * 1024)
-	cmd.Stdout = bb
-	cmd.Stderr = bb
+	outBuf := newBoundedBuffer(maxBytes)
+	errBuf := newBoundedBuffer(64 * 1024)
+	cmd.Stdout = outBuf
+	cmd.Stderr = errBuf
 	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("%s: %w: %s", name, err, bb.String())
+		detail := strings.TrimSpace(errBuf.String())
+		if detail == "" {
+			detail = strings.TrimSpace(outBuf.String())
+		}
+		return "", outBuf.truncated, fmt.Errorf("%s: %w: %s", name, err, detail)
 	}
-	return strings.TrimSpace(bb.String()), nil
+	if failOnTruncate && outBuf.truncated {
+		return "", true, fmt.Errorf("%s: %w (%d bytes)", name, errOutputTruncated, maxBytes)
+	}
+	return strings.TrimSpace(outBuf.String()), outBuf.truncated, nil
 }
 
 // run executes a command and returns an error on non-zero exit.

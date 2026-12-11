@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/web-casa/supacove/backend/internal/pgclient"
 )
 
 // Config is the resolved runtime configuration.
@@ -67,6 +69,16 @@ type Config struct {
 	// verification run (SB_VERIFY_TIMEOUT; default 5m). Larger databases
 	// with heavy index builds can raise this budget.
 	VerifyTimeout time.Duration
+	// VerifyMode sets the instance default verification routing strategy
+	// (SB_VERIFY_MODE: "auto" | "embedded" | "external"; default "auto").
+	VerifyMode string
+	// VerifyTargetURI is an optional global fallback external PostgreSQL
+	// verification target URI loaded from SB_VERIFY_TARGET_URI or
+	// SB_VERIFY_TARGET_URI_FILE (mutually exclusive).
+	VerifyTargetURI string
+	// PGRootCAFile is an optional custom PEM CA bundle (SB_PG_SSLROOTCERT)
+	// trusted by pgx and libpq subprocesses for verify-full / verify-ca.
+	PGRootCAFile string
 	// JobTimeout is the wall-clock budget for one backup job — dump, upload
 	// and read-back (restore verification carries its own). Global
 	// concurrency is 1, so a single hung job would stall every database's
@@ -154,6 +166,58 @@ func Load() (*Config, error) {
 	if err := ValidateDumpCompress(dumpCompress); err != nil {
 		return nil, err
 	}
+	verifyMode := strings.TrimSpace(os.Getenv("SB_VERIFY_MODE"))
+	if verifyMode == "" {
+		verifyMode = "auto"
+	}
+	switch verifyMode {
+	case "auto", "embedded", "external":
+	default:
+		return nil, fmt.Errorf("invalid SB_VERIFY_MODE %q: must be one of auto, embedded, external", verifyMode)
+	}
+	verifyTargetURI := strings.TrimSpace(os.Getenv("SB_VERIFY_TARGET_URI"))
+	verifyTargetFile := strings.TrimSpace(os.Getenv("SB_VERIFY_TARGET_URI_FILE"))
+	if verifyTargetURI != "" && verifyTargetFile != "" {
+		return nil, errors.New("SB_VERIFY_TARGET_URI and SB_VERIFY_TARGET_URI_FILE are mutually exclusive; set only one")
+	}
+	if verifyTargetFile != "" {
+		st, err := os.Lstat(verifyTargetFile)
+		if err != nil {
+			return nil, fmt.Errorf("SB_VERIFY_TARGET_URI_FILE %s: %w", verifyTargetFile, err)
+		}
+		if st.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("SB_VERIFY_TARGET_URI_FILE %s is a symlink; refusing", verifyTargetFile)
+		}
+		if !st.Mode().IsRegular() {
+			return nil, fmt.Errorf("SB_VERIFY_TARGET_URI_FILE %s is not a regular file", verifyTargetFile)
+		}
+		if st.Mode().Perm()&0o077 != 0 {
+			return nil, fmt.Errorf("SB_VERIFY_TARGET_URI_FILE %s has permissive mode %04o; want 0600", verifyTargetFile, st.Mode().Perm())
+		}
+		raw, err := os.ReadFile(verifyTargetFile)
+		if err != nil {
+			return nil, fmt.Errorf("read SB_VERIFY_TARGET_URI_FILE %s: %w", verifyTargetFile, err)
+		}
+		verifyTargetURI = strings.TrimSpace(string(raw))
+		if verifyTargetURI == "" {
+			return nil, fmt.Errorf("SB_VERIFY_TARGET_URI_FILE %s is empty", verifyTargetFile)
+		}
+	}
+	if verifyTargetURI != "" {
+		if _, err := pgclient.ParseURI(verifyTargetURI); err != nil {
+			return nil, fmt.Errorf("invalid SB_VERIFY_TARGET_URI: %s", pgclient.SanitizeMessage(err.Error()))
+		}
+	}
+	pgRootCAFile := strings.TrimSpace(os.Getenv("SB_PG_SSLROOTCERT"))
+	if pgRootCAFile != "" {
+		st, err := os.Stat(pgRootCAFile)
+		if err != nil {
+			return nil, fmt.Errorf("SB_PG_SSLROOTCERT %s: %w", pgRootCAFile, err)
+		}
+		if !st.Mode().IsRegular() {
+			return nil, fmt.Errorf("SB_PG_SSLROOTCERT %s is not a regular file", pgRootCAFile)
+		}
+	}
 	c := &Config{
 		DataDir:                envOr("SB_DATA_DIR", "./data"),
 		LocalKeep:              localKeep,
@@ -171,6 +235,9 @@ func Load() (*Config, error) {
 		VerifyIdentityFile:     os.Getenv("SB_VERIFY_IDENTITY_FILE"),
 		VerifyPGBin:            os.Getenv("SB_VERIFY_PGBIN"),
 		VerifyTimeout:          verifyTimeout,
+		VerifyMode:             verifyMode,
+		VerifyTargetURI:        verifyTargetURI,
+		PGRootCAFile:           pgRootCAFile,
 		BootstrapTokenTTL:      15 * time.Minute,
 		SessionTTL:             7 * 24 * time.Hour,
 	}

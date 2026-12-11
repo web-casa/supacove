@@ -404,6 +404,35 @@ paths:
                 $ref: "#/components/schemas/Error"
         "500":
           $ref: "#/components/responses/Internal"
+  /tasks/{id}/verify-report:
+    get:
+      operationId: getTaskVerifyReport
+      summary: Structured deep restore-verification report for one job.
+      description: >
+        Returns the bounded JSON proof produced by the embedded restore
+        verifier (object inventory, per-table row counts, invalid indexes,
+        silent-empty violations, and custom read-only SQL check results).
+        Fetched on demand so /tasks list payloads stay small.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      responses:
+        "200":
+          description: The verification report.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VerifyReport"
+        "404":
+          description: Unknown job or no verification report recorded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/Internal"
   /tasks/{id}/cancel:
     post:
       operationId: cancelTask
@@ -803,6 +832,241 @@ paths:
                 $ref: "#/components/schemas/Error"
         "404":
           description: Unknown id.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/Internal"
+  /databases/{id}/verify-checks:
+    get:
+      operationId: getDatabaseVerifyChecks
+      summary: Custom read-only SQL verification assertions configured for a database.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      responses:
+        "200":
+          description: Configured assertions.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VerifyChecksResponse"
+        "404":
+          description: Unknown database id.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/Internal"
+    put:
+      operationId: putDatabaseVerifyChecks
+      summary: Replace custom read-only SQL verification assertions for a database.
+      description: >
+        Accepts at most 20 single-statement SELECT/WITH read-only assertions.
+        Executed inside the throwaway restored PostgreSQL instance using a
+        hardened NOSUPERUSER role (sb_verify_reader) after stripping superuser
+        ownership from all restored user objects.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerifyChecksRequest"
+      responses:
+        "200":
+          description: Saved assertions.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VerifyChecksResponse"
+        "400":
+          description: Invalid check name, expect mode, or disallowed SQL syntax.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Unknown database id.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/Internal"
+  /databases/{id}/verify-config:
+    get:
+      operationId: getDatabaseVerifyConfig
+      summary: Restore verification routing mode and bound external verification target for a database.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      responses:
+        "200":
+          description: Current verification routing configuration.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DatabaseVerifyConfig"
+        "404":
+          description: Unknown database id.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/Internal"
+    put:
+      operationId: putDatabaseVerifyConfig
+      summary: Update restore verification routing mode and optional external verification target for a database.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DatabaseVerifyConfigUpdate"
+      responses:
+        "200":
+          description: Saved verification routing configuration.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DatabaseVerifyConfig"
+        "400":
+          description: Invalid mode or unknown verify target id.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Unknown database id.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/Internal"
+  /verify-targets:
+    get:
+      operationId: listVerifyTargets
+      summary: List configured external PostgreSQL verification targets (credential-free).
+      responses:
+        "200":
+          description: Active external verification targets.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VerifyTargetList"
+        "500":
+          $ref: "#/components/responses/Internal"
+    post:
+      operationId: createVerifyTarget
+      summary: Register and live-probe an external PostgreSQL verification target.
+      description: >
+        Verifies connectivity, PostgreSQL >= 13, CREATEDB capability, and
+        available extensions. Requires explicit acknowledgement that decrypted
+        backup data will be temporarily restored onto this external PostgreSQL
+        server (`acknowledgeDataCopy: true`). Refuses pointing at the same
+        host:port (or resolved IP:port) as any active managed database unless
+        `allowSameHost: true` is explicitly set.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerifyTargetCreate"
+      responses:
+        "201":
+          description: Probed and saved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VerifyTarget"
+        "400":
+          description: Invalid name, connection URI, missing data-copy acknowledgement, or blocked host.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: Duplicate target name or same-host conflict with a managed database.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: Live probe failed (unreachable, PG < 13, or lacks CREATEDB).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/Internal"
+  /verify-targets/{id}:
+    delete:
+      operationId: deleteVerifyTarget
+      summary: Soft-delete an external verification target (refused while referenced by a database).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      responses:
+        "204":
+          description: Deleted.
+        "404":
+          description: Unknown id.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: Still referenced by one or more active databases (`in_use`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/Internal"
+  /verify-targets/{id}/test:
+    post:
+      operationId: testVerifyTarget
+      summary: Re-probe a saved external verification target and refresh its cached server version, privileges, and extensions.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      responses:
+        "200":
+          description: Live probe passed and metadata updated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VerifyTarget"
+        "404":
+          description: Unknown id.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: Live probe failed.
           content:
             application/json:
               schema:
@@ -1680,15 +1944,281 @@ components:
           type: integer
           format: int64
           description: User tables found in the restored throwaway instance.
+        verifyRows:
+          type: integer
+          format: int64
+          description: Total rows verified across restored physical user tables.
         verifyDurationSecs:
           type: number
           format: double
         verifyProfile:
           type: string
-          description: How verification was proven (e.g. embedded-local:18).
+          description: How verification was proven (e.g. embedded-local:19.0).
+        hasVerifyReport:
+          type: boolean
+          description: True when a structured deep-verification report is available at /tasks/{id}/verify-report.
         hasRecoveryKit:
           type: boolean
           description: A generated restore.sh kit is available for download.
+    VerifySQLCheck:
+      type: object
+      required: [name, sql, expect]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        sql:
+          type: string
+          minLength: 1
+          maxLength: 2000
+        expect:
+          type: string
+          enum: [truthy, non_empty, zero_rows]
+    VerifyChecksRequest:
+      type: object
+      required: [checks]
+      properties:
+        checks:
+          type: array
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/VerifySQLCheck"
+    VerifyChecksResponse:
+      type: object
+      required: [checks]
+      properties:
+        checks:
+          type: array
+          items:
+            $ref: "#/components/schemas/VerifySQLCheck"
+    VerifyObjectSummary:
+      type: object
+      required:
+        - tablesExpected
+        - tablesRestored
+        - partitionedTables
+        - viewsExpected
+        - viewsRestored
+        - matviewsExpected
+        - matviewsRestored
+        - sequencesExpected
+        - sequencesRestored
+        - foreignTablesExpected
+        - foreignTablesRestored
+        - indexesExpected
+        - indexesRestored
+        - invalidIndexes
+        - triggersExpected
+        - triggersRestored
+        - routinesExpected
+        - routinesRestored
+        - extensionsExpected
+        - extensionsRestored
+        - largeObjectsExpected
+        - largeObjectsRestored
+      properties:
+        tablesExpected: { type: integer }
+        tablesRestored: { type: integer }
+        partitionedTables: { type: integer }
+        viewsExpected: { type: integer }
+        viewsRestored: { type: integer }
+        matviewsExpected: { type: integer }
+        matviewsRestored: { type: integer }
+        sequencesExpected: { type: integer }
+        sequencesRestored: { type: integer }
+        foreignTablesExpected: { type: integer }
+        foreignTablesRestored: { type: integer }
+        indexesExpected: { type: integer }
+        indexesRestored: { type: integer }
+        invalidIndexes: { type: integer }
+        triggersExpected: { type: integer }
+        triggersRestored: { type: integer }
+        routinesExpected: { type: integer }
+        routinesRestored: { type: integer }
+        extensionsExpected: { type: integer }
+        extensionsRestored: { type: integer }
+        largeObjectsExpected: { type: integer }
+        largeObjectsRestored: { type: integer }
+    VerifyRowSummary:
+      type: object
+      required: [totalRestored, exactCountedTables, statCountedTables]
+      properties:
+        totalRestored: { type: integer, format: int64 }
+        exactCountedTables: { type: integer }
+        statCountedTables: { type: integer }
+        emptyViolations:
+          type: array
+          items: { type: string }
+    VerifyTableRowCheck:
+      type: object
+      required: [schema, name, restoredRows, countMode, status]
+      properties:
+        schema: { type: string }
+        name: { type: string }
+        sourceEstRows: { type: integer, format: int64 }
+        restoredRows: { type: integer, format: int64 }
+        countMode:
+          type: string
+          enum: [exact, stat_ins, exists_nonzero]
+        status:
+          type: string
+          enum: [passed, empty_violation]
+    VerifySQLCheckResult:
+      type: object
+      required: [name, expect, passed, durationMs, detail]
+      properties:
+        name: { type: string }
+        expect:
+          type: string
+          enum: [truthy, non_empty, zero_rows]
+        passed: { type: boolean }
+        durationMs: { type: integer, format: int64 }
+        detail: { type: string }
+        error: { type: string }
+    VerifyReport:
+      type: object
+      required: [version, tocParsed, tableCountBasis, objects, rows]
+      properties:
+        version: { type: integer }
+        tocParsed: { type: boolean }
+        tableCountBasis: { type: string }
+        skippedTocEntries: { type: integer }
+        objects:
+          $ref: "#/components/schemas/VerifyObjectSummary"
+        rows:
+          $ref: "#/components/schemas/VerifyRowSummary"
+        missingObjects:
+          type: array
+          items: { type: string }
+        invalidIndexes:
+          type: array
+          items: { type: string }
+        tables:
+          type: array
+          items:
+            $ref: "#/components/schemas/VerifyTableRowCheck"
+        tablesTruncated: { type: boolean }
+        sqlChecks:
+          type: array
+          items:
+            $ref: "#/components/schemas/VerifySQLCheckResult"
+        warnings:
+          type: array
+          items: { type: string }
+        verifierMode:
+          type: string
+          enum: [embedded, external]
+        preloadedLibraries:
+          type: array
+          items: { type: string }
+        timescaledbHooks:
+          type: boolean
+        checksSkipped:
+          type: array
+          items: { type: string }
+    VerifyMode:
+      type: string
+      enum: [auto, embedded, external]
+    DatabaseVerifyConfig:
+      type: object
+      required: [mode]
+      properties:
+        mode:
+          $ref: "#/components/schemas/VerifyMode"
+        targetId:
+          type: integer
+          format: int64
+          nullable: true
+    DatabaseVerifyConfigUpdate:
+      type: object
+      required: [mode]
+      properties:
+        mode:
+          $ref: "#/components/schemas/VerifyMode"
+        targetId:
+          type: integer
+          format: int64
+          nullable: true
+    VerifyTarget:
+      type: object
+      required:
+        - id
+        - name
+        - host
+        - port
+        - dbname
+        - sslMode
+        - serverVersion
+        - serverMajor
+        - availableExts
+        - isSuperuser
+        - allowSameHost
+        - dataAckAt
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        host:
+          type: string
+        port:
+          type: string
+        dbname:
+          type: string
+        sslMode:
+          type: string
+        serverVersion:
+          type: string
+        serverMajor:
+          type: integer
+        availableExts:
+          type: array
+          items: { type: string }
+        isSuperuser:
+          type: boolean
+        allowSameHost:
+          type: boolean
+        dataAckAt:
+          type: integer
+          format: int64
+        createdAt:
+          type: integer
+          format: int64
+        updatedAt:
+          type: integer
+          format: int64
+    VerifyTargetList:
+      type: object
+      required: [targets]
+      properties:
+        targets:
+          type: array
+          items:
+            $ref: "#/components/schemas/VerifyTarget"
+    VerifyTargetCreate:
+      type: object
+      required: [name, connectionUri, acknowledgeDataCopy]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        connectionUri:
+          type: string
+          minLength: 1
+          maxLength: 2048
+          format: password
+        acknowledgeDataCopy:
+          type: boolean
+          description: Must be true to confirm decrypted backups may be temporarily restored on this external server.
+        allowSameHost:
+          type: boolean
+          default: false
+          description: Explicit opt-in to allow pointing at the same host:port as an active managed database.
     TaskList:
       type: object
       required: [tasks]

@@ -102,6 +102,20 @@ type ReconcileReport =
   operations["reconcileDestination"]["responses"]["200"]["content"]["application/json"];
 type SFTPHostKeyProbe =
   operations["probeSFTPHostKey"]["responses"]["200"]["content"]["application/json"];
+type VerifyReport =
+  operations["getTaskVerifyReport"]["responses"]["200"]["content"]["application/json"];
+type VerifyChecksResponse =
+  operations["getDatabaseVerifyChecks"]["responses"]["200"]["content"]["application/json"];
+type VerifySQLCheck = VerifyChecksResponse["checks"][number];
+type VerifyTargetList =
+  operations["listVerifyTargets"]["responses"]["200"]["content"]["application/json"];
+type VerifyTarget = VerifyTargetList["targets"][number];
+type VerifyTargetCreate =
+  operations["createVerifyTarget"]["requestBody"]["content"]["application/json"];
+type DatabaseVerifyConfig =
+  operations["getDatabaseVerifyConfig"]["responses"]["200"]["content"]["application/json"];
+type DatabaseVerifyConfigUpdate =
+  operations["putDatabaseVerifyConfig"]["requestBody"]["content"]["application/json"];
 
 export type {
   Overview,
@@ -122,6 +136,14 @@ export type {
   DestinationCreate,
   ReconcileReport,
   SFTPHostKeyProbe,
+  VerifyReport,
+  VerifyChecksResponse,
+  VerifySQLCheck,
+  VerifyTarget,
+  VerifyTargetList,
+  VerifyTargetCreate,
+  DatabaseVerifyConfig,
+  DatabaseVerifyConfigUpdate,
 };
 
 export const api = {
@@ -169,6 +191,37 @@ export const api = {
     >(`/api/databases/${id}/backups`, { method: "POST" }),
   tasks: ({ signal }: { signal?: AbortSignal } = {}) =>
     request<TaskList>("/api/tasks", { signal }),
+  getTaskVerifyReport: (id: number, { signal }: { signal?: AbortSignal } = {}) =>
+    request<VerifyReport>(`/api/tasks/${id}/verify-report`, { signal }),
+  getVerifyChecks: (id: number, { signal }: { signal?: AbortSignal } = {}) =>
+    request<VerifyChecksResponse>(`/api/databases/${id}/verify-checks`, {
+      signal,
+    }),
+  putVerifyChecks: (id: number, checks: VerifySQLCheck[]) =>
+    request<VerifyChecksResponse>(`/api/databases/${id}/verify-checks`, {
+      method: "PUT",
+      body: JSON.stringify({ checks }),
+    }),
+  getVerifyConfig: (id: number, { signal }: { signal?: AbortSignal } = {}) =>
+    request<DatabaseVerifyConfig>(`/api/databases/${id}/verify-config`, {
+      signal,
+    }),
+  putVerifyConfig: (id: number, body: DatabaseVerifyConfigUpdate) =>
+    request<DatabaseVerifyConfig>(`/api/databases/${id}/verify-config`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  verifyTargets: ({ signal }: { signal?: AbortSignal } = {}) =>
+    request<VerifyTargetList>("/api/verify-targets", { signal }),
+  createVerifyTarget: (body: VerifyTargetCreate) =>
+    request<VerifyTarget>("/api/verify-targets", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  testVerifyTarget: (id: number) =>
+    request<VerifyTarget>(`/api/verify-targets/${id}/test`, { method: "POST" }),
+  deleteVerifyTarget: (id: number) =>
+    request<void>(`/api/verify-targets/${id}`, { method: "DELETE" }),
   getSchedule: (id: number, { signal }: { signal?: AbortSignal } = {}) =>
     request<ScheduleConfig>(`/api/databases/${id}/schedule`, { signal }),
   putSchedule: (id: number, body: ScheduleUpdate) =>

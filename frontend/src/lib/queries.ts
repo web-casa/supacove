@@ -41,3 +41,20 @@ export const notificationsQuery = queryOptions({
   queryFn: api.notifications,
   refetchInterval: 20_000,
 });
+
+export const verifyTargetsQuery = queryOptions({
+  queryKey: ["verify-targets"],
+  queryFn: api.verifyTargets,
+});
+
+export const verifyChecksQuery = (databaseId: number) =>
+  queryOptions({
+    queryKey: ["verify-checks", databaseId] as const,
+    queryFn: ({ signal }) => api.getVerifyChecks(databaseId, { signal }),
+  });
+
+export const verifyConfigQuery = (databaseId: number) =>
+  queryOptions({
+    queryKey: ["verify-config", databaseId] as const,
+    queryFn: ({ signal }) => api.getVerifyConfig(databaseId, { signal }),
+  });

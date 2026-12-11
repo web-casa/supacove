@@ -168,6 +168,46 @@ const (
 	TaskVerifyStatusVerified    TaskVerifyStatus = "verified"
 )
 
+// Defines values for VerifyMode.
+const (
+	VerifyModeAuto     VerifyMode = "auto"
+	VerifyModeEmbedded VerifyMode = "embedded"
+	VerifyModeExternal VerifyMode = "external"
+)
+
+// Defines values for VerifyReportVerifierMode.
+const (
+	VerifyReportVerifierModeEmbedded VerifyReportVerifierMode = "embedded"
+	VerifyReportVerifierModeExternal VerifyReportVerifierMode = "external"
+)
+
+// Defines values for VerifySQLCheckExpect.
+const (
+	VerifySQLCheckExpectNonEmpty VerifySQLCheckExpect = "non_empty"
+	VerifySQLCheckExpectTruthy   VerifySQLCheckExpect = "truthy"
+	VerifySQLCheckExpectZeroRows VerifySQLCheckExpect = "zero_rows"
+)
+
+// Defines values for VerifySQLCheckResultExpect.
+const (
+	VerifySQLCheckResultExpectNonEmpty VerifySQLCheckResultExpect = "non_empty"
+	VerifySQLCheckResultExpectTruthy   VerifySQLCheckResultExpect = "truthy"
+	VerifySQLCheckResultExpectZeroRows VerifySQLCheckResultExpect = "zero_rows"
+)
+
+// Defines values for VerifyTableRowCheckCountMode.
+const (
+	Exact         VerifyTableRowCheckCountMode = "exact"
+	ExistsNonzero VerifyTableRowCheckCountMode = "exists_nonzero"
+	StatIns       VerifyTableRowCheckCountMode = "stat_ins"
+)
+
+// Defines values for VerifyTableRowCheckStatus.
+const (
+	EmptyViolation VerifyTableRowCheckStatus = "empty_violation"
+	Passed         VerifyTableRowCheckStatus = "passed"
+)
+
 // Defines values for WebhookEvents.
 const (
 	WebhookEventsBackupExpired      WebhookEvents = "backup_expired"
@@ -247,6 +287,18 @@ type DatabaseCreatePlatform string
 // DatabaseList defines model for DatabaseList.
 type DatabaseList struct {
 	Databases []Database `json:"databases"`
+}
+
+// DatabaseVerifyConfig defines model for DatabaseVerifyConfig.
+type DatabaseVerifyConfig struct {
+	Mode     VerifyMode `json:"mode"`
+	TargetId *int64     `json:"targetId"`
+}
+
+// DatabaseVerifyConfigUpdate defines model for DatabaseVerifyConfigUpdate.
+type DatabaseVerifyConfigUpdate struct {
+	Mode     VerifyMode `json:"mode"`
+	TargetId *int64     `json:"targetId"`
 }
 
 // Destination defines model for Destination.
@@ -539,7 +591,10 @@ type Task struct {
 
 	// HasRecoveryKit A generated restore.sh kit is available for download.
 	HasRecoveryKit *bool `json:"hasRecoveryKit,omitempty"`
-	Id             int64 `json:"id"`
+
+	// HasVerifyReport True when a structured deep-verification report is available at /tasks/{id}/verify-report.
+	HasVerifyReport *bool `json:"hasVerifyReport,omitempty"`
+	Id              int64 `json:"id"`
 
 	// Platform Auto-detected source platform (drives the recovery kit).
 	Platform *TaskPlatform `json:"platform,omitempty"`
@@ -557,8 +612,11 @@ type Task struct {
 	VerifyDetail       *string  `json:"verifyDetail,omitempty"`
 	VerifyDurationSecs *float64 `json:"verifyDurationSecs,omitempty"`
 
-	// VerifyProfile How verification was proven (e.g. embedded-local:18).
+	// VerifyProfile How verification was proven (e.g. embedded-local:19.0).
 	VerifyProfile *string `json:"verifyProfile,omitempty"`
+
+	// VerifyRows Total rows verified across restored physical user tables.
+	VerifyRows *int64 `json:"verifyRows,omitempty"`
 
 	// VerifyStatus Restore-verification state machine. Empty only for jobs created before this field existed; pending/running are transitional; verified/failed/unsupported are verifier outcomes; skipped carries the reason in verifyDetail.
 	VerifyStatus *TaskVerifyStatus `json:"verifyStatus,omitempty"`
@@ -593,6 +651,149 @@ type User struct {
 	CreatedAt int64  `json:"createdAt"`
 	Id        int64  `json:"id"`
 	Username  string `json:"username"`
+}
+
+// VerifyChecksRequest defines model for VerifyChecksRequest.
+type VerifyChecksRequest struct {
+	Checks []VerifySQLCheck `json:"checks"`
+}
+
+// VerifyChecksResponse defines model for VerifyChecksResponse.
+type VerifyChecksResponse struct {
+	Checks []VerifySQLCheck `json:"checks"`
+}
+
+// VerifyMode defines model for VerifyMode.
+type VerifyMode string
+
+// VerifyObjectSummary defines model for VerifyObjectSummary.
+type VerifyObjectSummary struct {
+	ExtensionsExpected    int `json:"extensionsExpected"`
+	ExtensionsRestored    int `json:"extensionsRestored"`
+	ForeignTablesExpected int `json:"foreignTablesExpected"`
+	ForeignTablesRestored int `json:"foreignTablesRestored"`
+	IndexesExpected       int `json:"indexesExpected"`
+	IndexesRestored       int `json:"indexesRestored"`
+	InvalidIndexes        int `json:"invalidIndexes"`
+	LargeObjectsExpected  int `json:"largeObjectsExpected"`
+	LargeObjectsRestored  int `json:"largeObjectsRestored"`
+	MatviewsExpected      int `json:"matviewsExpected"`
+	MatviewsRestored      int `json:"matviewsRestored"`
+	PartitionedTables     int `json:"partitionedTables"`
+	RoutinesExpected      int `json:"routinesExpected"`
+	RoutinesRestored      int `json:"routinesRestored"`
+	SequencesExpected     int `json:"sequencesExpected"`
+	SequencesRestored     int `json:"sequencesRestored"`
+	TablesExpected        int `json:"tablesExpected"`
+	TablesRestored        int `json:"tablesRestored"`
+	TriggersExpected      int `json:"triggersExpected"`
+	TriggersRestored      int `json:"triggersRestored"`
+	ViewsExpected         int `json:"viewsExpected"`
+	ViewsRestored         int `json:"viewsRestored"`
+}
+
+// VerifyReport defines model for VerifyReport.
+type VerifyReport struct {
+	ChecksSkipped      *[]string                 `json:"checksSkipped,omitempty"`
+	InvalidIndexes     *[]string                 `json:"invalidIndexes,omitempty"`
+	MissingObjects     *[]string                 `json:"missingObjects,omitempty"`
+	Objects            VerifyObjectSummary       `json:"objects"`
+	PreloadedLibraries *[]string                 `json:"preloadedLibraries,omitempty"`
+	Rows               VerifyRowSummary          `json:"rows"`
+	SkippedTocEntries  *int                      `json:"skippedTocEntries,omitempty"`
+	SqlChecks          *[]VerifySQLCheckResult   `json:"sqlChecks,omitempty"`
+	TableCountBasis    string                    `json:"tableCountBasis"`
+	Tables             *[]VerifyTableRowCheck    `json:"tables,omitempty"`
+	TablesTruncated    *bool                     `json:"tablesTruncated,omitempty"`
+	TimescaledbHooks   *bool                     `json:"timescaledbHooks,omitempty"`
+	TocParsed          bool                      `json:"tocParsed"`
+	VerifierMode       *VerifyReportVerifierMode `json:"verifierMode,omitempty"`
+	Version            int                       `json:"version"`
+	Warnings           *[]string                 `json:"warnings,omitempty"`
+}
+
+// VerifyReportVerifierMode defines model for VerifyReport.VerifierMode.
+type VerifyReportVerifierMode string
+
+// VerifyRowSummary defines model for VerifyRowSummary.
+type VerifyRowSummary struct {
+	EmptyViolations    *[]string `json:"emptyViolations,omitempty"`
+	ExactCountedTables int       `json:"exactCountedTables"`
+	StatCountedTables  int       `json:"statCountedTables"`
+	TotalRestored      int64     `json:"totalRestored"`
+}
+
+// VerifySQLCheck defines model for VerifySQLCheck.
+type VerifySQLCheck struct {
+	Expect VerifySQLCheckExpect `json:"expect"`
+	Name   string               `json:"name"`
+	Sql    string               `json:"sql"`
+}
+
+// VerifySQLCheckExpect defines model for VerifySQLCheck.Expect.
+type VerifySQLCheckExpect string
+
+// VerifySQLCheckResult defines model for VerifySQLCheckResult.
+type VerifySQLCheckResult struct {
+	Detail     string                     `json:"detail"`
+	DurationMs int64                      `json:"durationMs"`
+	Error      *string                    `json:"error,omitempty"`
+	Expect     VerifySQLCheckResultExpect `json:"expect"`
+	Name       string                     `json:"name"`
+	Passed     bool                       `json:"passed"`
+}
+
+// VerifySQLCheckResultExpect defines model for VerifySQLCheckResult.Expect.
+type VerifySQLCheckResultExpect string
+
+// VerifyTableRowCheck defines model for VerifyTableRowCheck.
+type VerifyTableRowCheck struct {
+	CountMode     VerifyTableRowCheckCountMode `json:"countMode"`
+	Name          string                       `json:"name"`
+	RestoredRows  int64                        `json:"restoredRows"`
+	Schema        string                       `json:"schema"`
+	SourceEstRows *int64                       `json:"sourceEstRows,omitempty"`
+	Status        VerifyTableRowCheckStatus    `json:"status"`
+}
+
+// VerifyTableRowCheckCountMode defines model for VerifyTableRowCheck.CountMode.
+type VerifyTableRowCheckCountMode string
+
+// VerifyTableRowCheckStatus defines model for VerifyTableRowCheck.Status.
+type VerifyTableRowCheckStatus string
+
+// VerifyTarget defines model for VerifyTarget.
+type VerifyTarget struct {
+	AllowSameHost bool     `json:"allowSameHost"`
+	AvailableExts []string `json:"availableExts"`
+	CreatedAt     int64    `json:"createdAt"`
+	DataAckAt     int64    `json:"dataAckAt"`
+	Dbname        string   `json:"dbname"`
+	Host          string   `json:"host"`
+	Id            int64    `json:"id"`
+	IsSuperuser   bool     `json:"isSuperuser"`
+	Name          string   `json:"name"`
+	Port          string   `json:"port"`
+	ServerMajor   int      `json:"serverMajor"`
+	ServerVersion string   `json:"serverVersion"`
+	SslMode       string   `json:"sslMode"`
+	UpdatedAt     int64    `json:"updatedAt"`
+}
+
+// VerifyTargetCreate defines model for VerifyTargetCreate.
+type VerifyTargetCreate struct {
+	// AcknowledgeDataCopy Must be true to confirm decrypted backups may be temporarily restored on this external server.
+	AcknowledgeDataCopy bool `json:"acknowledgeDataCopy"`
+
+	// AllowSameHost Explicit opt-in to allow pointing at the same host:port as an active managed database.
+	AllowSameHost *bool  `json:"allowSameHost,omitempty"`
+	ConnectionUri string `json:"connectionUri"`
+	Name          string `json:"name"`
+}
+
+// VerifyTargetList defines model for VerifyTargetList.
+type VerifyTargetList struct {
+	Targets []VerifyTarget `json:"targets"`
 }
 
 // Webhook defines model for Webhook.
@@ -674,11 +875,20 @@ type AssignDatabaseDestinationJSONRequestBody = DestinationAssign
 // PutDatabaseScheduleJSONRequestBody defines body for PutDatabaseSchedule for application/json ContentType.
 type PutDatabaseScheduleJSONRequestBody = ScheduleUpdate
 
+// PutDatabaseVerifyChecksJSONRequestBody defines body for PutDatabaseVerifyChecks for application/json ContentType.
+type PutDatabaseVerifyChecksJSONRequestBody = VerifyChecksRequest
+
+// PutDatabaseVerifyConfigJSONRequestBody defines body for PutDatabaseVerifyConfig for application/json ContentType.
+type PutDatabaseVerifyConfigJSONRequestBody = DatabaseVerifyConfigUpdate
+
 // CreateDestinationJSONRequestBody defines body for CreateDestination for application/json ContentType.
 type CreateDestinationJSONRequestBody = DestinationCreate
 
 // ProbeSFTPHostKeyJSONRequestBody defines body for ProbeSFTPHostKey for application/json ContentType.
 type ProbeSFTPHostKeyJSONRequestBody = SFTPProbeRequest
+
+// CreateVerifyTargetJSONRequestBody defines body for CreateVerifyTarget for application/json ContentType.
+type CreateVerifyTargetJSONRequestBody = VerifyTargetCreate
 
 // CreateWebhookJSONRequestBody defines body for CreateWebhook for application/json ContentType.
 type CreateWebhookJSONRequestBody = WebhookCreate
@@ -730,6 +940,18 @@ type ServerInterface interface {
 	// Update schedule, freshness and heartbeat configuration.
 	// (PUT /databases/{id}/schedule)
 	PutDatabaseSchedule(w http.ResponseWriter, r *http.Request, id int64)
+	// Custom read-only SQL verification assertions configured for a database.
+	// (GET /databases/{id}/verify-checks)
+	GetDatabaseVerifyChecks(w http.ResponseWriter, r *http.Request, id int64)
+	// Replace custom read-only SQL verification assertions for a database.
+	// (PUT /databases/{id}/verify-checks)
+	PutDatabaseVerifyChecks(w http.ResponseWriter, r *http.Request, id int64)
+	// Restore verification routing mode and bound external verification target for a database.
+	// (GET /databases/{id}/verify-config)
+	GetDatabaseVerifyConfig(w http.ResponseWriter, r *http.Request, id int64)
+	// Update restore verification routing mode and optional external verification target for a database.
+	// (PUT /databases/{id}/verify-config)
+	PutDatabaseVerifyConfig(w http.ResponseWriter, r *http.Request, id int64)
 	// List storage destinations (no secrets).
 	// (GET /destinations)
 	ListDestinations(w http.ResponseWriter, r *http.Request)
@@ -784,6 +1006,21 @@ type ServerInterface interface {
 	// Stream the generated restore.sh recovery kit for this backup.
 	// (GET /tasks/{id}/recovery-kit)
 	DownloadRecoveryKit(w http.ResponseWriter, r *http.Request, id int64)
+	// Structured deep restore-verification report for one job.
+	// (GET /tasks/{id}/verify-report)
+	GetTaskVerifyReport(w http.ResponseWriter, r *http.Request, id int64)
+	// List configured external PostgreSQL verification targets (credential-free).
+	// (GET /verify-targets)
+	ListVerifyTargets(w http.ResponseWriter, r *http.Request)
+	// Register and live-probe an external PostgreSQL verification target.
+	// (POST /verify-targets)
+	CreateVerifyTarget(w http.ResponseWriter, r *http.Request)
+	// Soft-delete an external verification target (refused while referenced by a database).
+	// (DELETE /verify-targets/{id})
+	DeleteVerifyTarget(w http.ResponseWriter, r *http.Request, id int64)
+	// Re-probe a saved external verification target and refresh its cached server version, privileges, and extensions.
+	// (POST /verify-targets/{id}/test)
+	TestVerifyTarget(w http.ResponseWriter, r *http.Request, id int64)
 	// List configured webhook targets.
 	// (GET /webhooks)
 	ListWebhooks(w http.ResponseWriter, r *http.Request)
@@ -886,6 +1123,30 @@ func (_ Unimplemented) GetDatabaseSchedule(w http.ResponseWriter, r *http.Reques
 // Update schedule, freshness and heartbeat configuration.
 // (PUT /databases/{id}/schedule)
 func (_ Unimplemented) PutDatabaseSchedule(w http.ResponseWriter, r *http.Request, id int64) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// Custom read-only SQL verification assertions configured for a database.
+// (GET /databases/{id}/verify-checks)
+func (_ Unimplemented) GetDatabaseVerifyChecks(w http.ResponseWriter, r *http.Request, id int64) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// Replace custom read-only SQL verification assertions for a database.
+// (PUT /databases/{id}/verify-checks)
+func (_ Unimplemented) PutDatabaseVerifyChecks(w http.ResponseWriter, r *http.Request, id int64) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// Restore verification routing mode and bound external verification target for a database.
+// (GET /databases/{id}/verify-config)
+func (_ Unimplemented) GetDatabaseVerifyConfig(w http.ResponseWriter, r *http.Request, id int64) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// Update restore verification routing mode and optional external verification target for a database.
+// (PUT /databases/{id}/verify-config)
+func (_ Unimplemented) PutDatabaseVerifyConfig(w http.ResponseWriter, r *http.Request, id int64) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -994,6 +1255,36 @@ func (_ Unimplemented) GetTaskDownloadURL(w http.ResponseWriter, r *http.Request
 // Stream the generated restore.sh recovery kit for this backup.
 // (GET /tasks/{id}/recovery-kit)
 func (_ Unimplemented) DownloadRecoveryKit(w http.ResponseWriter, r *http.Request, id int64) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// Structured deep restore-verification report for one job.
+// (GET /tasks/{id}/verify-report)
+func (_ Unimplemented) GetTaskVerifyReport(w http.ResponseWriter, r *http.Request, id int64) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// List configured external PostgreSQL verification targets (credential-free).
+// (GET /verify-targets)
+func (_ Unimplemented) ListVerifyTargets(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// Register and live-probe an external PostgreSQL verification target.
+// (POST /verify-targets)
+func (_ Unimplemented) CreateVerifyTarget(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// Soft-delete an external verification target (refused while referenced by a database).
+// (DELETE /verify-targets/{id})
+func (_ Unimplemented) DeleteVerifyTarget(w http.ResponseWriter, r *http.Request, id int64) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// Re-probe a saved external verification target and refresh its cached server version, privileges, and extensions.
+// (POST /verify-targets/{id}/test)
+func (_ Unimplemented) TestVerifyTarget(w http.ResponseWriter, r *http.Request, id int64) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -1391,6 +1682,130 @@ func (siw *ServerInterfaceWrapper) PutDatabaseSchedule(w http.ResponseWriter, r 
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.PutDatabaseSchedule(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetDatabaseVerifyChecks operation middleware
+func (siw *ServerInterfaceWrapper) GetDatabaseVerifyChecks(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+
+	// ------------- Path parameter "id" -------------
+	var id int64
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, CookieAuthScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetDatabaseVerifyChecks(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutDatabaseVerifyChecks operation middleware
+func (siw *ServerInterfaceWrapper) PutDatabaseVerifyChecks(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+
+	// ------------- Path parameter "id" -------------
+	var id int64
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, CookieAuthScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutDatabaseVerifyChecks(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetDatabaseVerifyConfig operation middleware
+func (siw *ServerInterfaceWrapper) GetDatabaseVerifyConfig(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+
+	// ------------- Path parameter "id" -------------
+	var id int64
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, CookieAuthScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetDatabaseVerifyConfig(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutDatabaseVerifyConfig operation middleware
+func (siw *ServerInterfaceWrapper) PutDatabaseVerifyConfig(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+
+	// ------------- Path parameter "id" -------------
+	var id int64
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, CookieAuthScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutDatabaseVerifyConfig(w, r, id)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1849,6 +2264,139 @@ func (siw *ServerInterfaceWrapper) DownloadRecoveryKit(w http.ResponseWriter, r 
 	handler.ServeHTTP(w, r)
 }
 
+// GetTaskVerifyReport operation middleware
+func (siw *ServerInterfaceWrapper) GetTaskVerifyReport(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+
+	// ------------- Path parameter "id" -------------
+	var id int64
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, CookieAuthScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetTaskVerifyReport(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListVerifyTargets operation middleware
+func (siw *ServerInterfaceWrapper) ListVerifyTargets(w http.ResponseWriter, r *http.Request) {
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, CookieAuthScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListVerifyTargets(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateVerifyTarget operation middleware
+func (siw *ServerInterfaceWrapper) CreateVerifyTarget(w http.ResponseWriter, r *http.Request) {
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, CookieAuthScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateVerifyTarget(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DeleteVerifyTarget operation middleware
+func (siw *ServerInterfaceWrapper) DeleteVerifyTarget(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+
+	// ------------- Path parameter "id" -------------
+	var id int64
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, CookieAuthScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteVerifyTarget(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// TestVerifyTarget operation middleware
+func (siw *ServerInterfaceWrapper) TestVerifyTarget(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+
+	// ------------- Path parameter "id" -------------
+	var id int64
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, CookieAuthScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.TestVerifyTarget(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListWebhooks operation middleware
 func (siw *ServerInterfaceWrapper) ListWebhooks(w http.ResponseWriter, r *http.Request) {
 
@@ -2127,6 +2675,18 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 		r.Put(options.BaseURL+"/databases/{id}/schedule", wrapper.PutDatabaseSchedule)
 	})
 	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/databases/{id}/verify-checks", wrapper.GetDatabaseVerifyChecks)
+	})
+	r.Group(func(r chi.Router) {
+		r.Put(options.BaseURL+"/databases/{id}/verify-checks", wrapper.PutDatabaseVerifyChecks)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/databases/{id}/verify-config", wrapper.GetDatabaseVerifyConfig)
+	})
+	r.Group(func(r chi.Router) {
+		r.Put(options.BaseURL+"/databases/{id}/verify-config", wrapper.PutDatabaseVerifyConfig)
+	})
+	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/destinations", wrapper.ListDestinations)
 	})
 	r.Group(func(r chi.Router) {
@@ -2179,6 +2739,21 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/tasks/{id}/recovery-kit", wrapper.DownloadRecoveryKit)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/tasks/{id}/verify-report", wrapper.GetTaskVerifyReport)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/verify-targets", wrapper.ListVerifyTargets)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/verify-targets", wrapper.CreateVerifyTarget)
+	})
+	r.Group(func(r chi.Router) {
+		r.Delete(options.BaseURL+"/verify-targets/{id}", wrapper.DeleteVerifyTarget)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/verify-targets/{id}/test", wrapper.TestVerifyTarget)
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/webhooks", wrapper.ListWebhooks)
@@ -2853,6 +3428,166 @@ func (response PutDatabaseSchedule500JSONResponse) VisitPutDatabaseScheduleRespo
 	return json.NewEncoder(w).Encode(response)
 }
 
+type GetDatabaseVerifyChecksRequestObject struct {
+	Id int64 `json:"id"`
+}
+
+type GetDatabaseVerifyChecksResponseObject interface {
+	VisitGetDatabaseVerifyChecksResponse(w http.ResponseWriter) error
+}
+
+type GetDatabaseVerifyChecks200JSONResponse VerifyChecksResponse
+
+func (response GetDatabaseVerifyChecks200JSONResponse) VisitGetDatabaseVerifyChecksResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type GetDatabaseVerifyChecks404JSONResponse Error
+
+func (response GetDatabaseVerifyChecks404JSONResponse) VisitGetDatabaseVerifyChecksResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type GetDatabaseVerifyChecks500JSONResponse struct{ InternalJSONResponse }
+
+func (response GetDatabaseVerifyChecks500JSONResponse) VisitGetDatabaseVerifyChecksResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PutDatabaseVerifyChecksRequestObject struct {
+	Id   int64 `json:"id"`
+	Body *PutDatabaseVerifyChecksJSONRequestBody
+}
+
+type PutDatabaseVerifyChecksResponseObject interface {
+	VisitPutDatabaseVerifyChecksResponse(w http.ResponseWriter) error
+}
+
+type PutDatabaseVerifyChecks200JSONResponse VerifyChecksResponse
+
+func (response PutDatabaseVerifyChecks200JSONResponse) VisitPutDatabaseVerifyChecksResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PutDatabaseVerifyChecks400JSONResponse Error
+
+func (response PutDatabaseVerifyChecks400JSONResponse) VisitPutDatabaseVerifyChecksResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PutDatabaseVerifyChecks404JSONResponse Error
+
+func (response PutDatabaseVerifyChecks404JSONResponse) VisitPutDatabaseVerifyChecksResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PutDatabaseVerifyChecks500JSONResponse struct{ InternalJSONResponse }
+
+func (response PutDatabaseVerifyChecks500JSONResponse) VisitPutDatabaseVerifyChecksResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type GetDatabaseVerifyConfigRequestObject struct {
+	Id int64 `json:"id"`
+}
+
+type GetDatabaseVerifyConfigResponseObject interface {
+	VisitGetDatabaseVerifyConfigResponse(w http.ResponseWriter) error
+}
+
+type GetDatabaseVerifyConfig200JSONResponse DatabaseVerifyConfig
+
+func (response GetDatabaseVerifyConfig200JSONResponse) VisitGetDatabaseVerifyConfigResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type GetDatabaseVerifyConfig404JSONResponse Error
+
+func (response GetDatabaseVerifyConfig404JSONResponse) VisitGetDatabaseVerifyConfigResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type GetDatabaseVerifyConfig500JSONResponse struct{ InternalJSONResponse }
+
+func (response GetDatabaseVerifyConfig500JSONResponse) VisitGetDatabaseVerifyConfigResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PutDatabaseVerifyConfigRequestObject struct {
+	Id   int64 `json:"id"`
+	Body *PutDatabaseVerifyConfigJSONRequestBody
+}
+
+type PutDatabaseVerifyConfigResponseObject interface {
+	VisitPutDatabaseVerifyConfigResponse(w http.ResponseWriter) error
+}
+
+type PutDatabaseVerifyConfig200JSONResponse DatabaseVerifyConfig
+
+func (response PutDatabaseVerifyConfig200JSONResponse) VisitPutDatabaseVerifyConfigResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PutDatabaseVerifyConfig400JSONResponse Error
+
+func (response PutDatabaseVerifyConfig400JSONResponse) VisitPutDatabaseVerifyConfigResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PutDatabaseVerifyConfig404JSONResponse Error
+
+func (response PutDatabaseVerifyConfig404JSONResponse) VisitPutDatabaseVerifyConfigResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PutDatabaseVerifyConfig500JSONResponse struct{ InternalJSONResponse }
+
+func (response PutDatabaseVerifyConfig500JSONResponse) VisitPutDatabaseVerifyConfigResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
 type ListDestinationsRequestObject struct {
 }
 
@@ -3507,6 +4242,206 @@ func (response DownloadRecoveryKit500JSONResponse) VisitDownloadRecoveryKitRespo
 	return json.NewEncoder(w).Encode(response)
 }
 
+type GetTaskVerifyReportRequestObject struct {
+	Id int64 `json:"id"`
+}
+
+type GetTaskVerifyReportResponseObject interface {
+	VisitGetTaskVerifyReportResponse(w http.ResponseWriter) error
+}
+
+type GetTaskVerifyReport200JSONResponse VerifyReport
+
+func (response GetTaskVerifyReport200JSONResponse) VisitGetTaskVerifyReportResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type GetTaskVerifyReport404JSONResponse Error
+
+func (response GetTaskVerifyReport404JSONResponse) VisitGetTaskVerifyReportResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type GetTaskVerifyReport500JSONResponse struct{ InternalJSONResponse }
+
+func (response GetTaskVerifyReport500JSONResponse) VisitGetTaskVerifyReportResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type ListVerifyTargetsRequestObject struct {
+}
+
+type ListVerifyTargetsResponseObject interface {
+	VisitListVerifyTargetsResponse(w http.ResponseWriter) error
+}
+
+type ListVerifyTargets200JSONResponse VerifyTargetList
+
+func (response ListVerifyTargets200JSONResponse) VisitListVerifyTargetsResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type ListVerifyTargets500JSONResponse struct{ InternalJSONResponse }
+
+func (response ListVerifyTargets500JSONResponse) VisitListVerifyTargetsResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type CreateVerifyTargetRequestObject struct {
+	Body *CreateVerifyTargetJSONRequestBody
+}
+
+type CreateVerifyTargetResponseObject interface {
+	VisitCreateVerifyTargetResponse(w http.ResponseWriter) error
+}
+
+type CreateVerifyTarget201JSONResponse VerifyTarget
+
+func (response CreateVerifyTarget201JSONResponse) VisitCreateVerifyTargetResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type CreateVerifyTarget400JSONResponse Error
+
+func (response CreateVerifyTarget400JSONResponse) VisitCreateVerifyTargetResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type CreateVerifyTarget409JSONResponse Error
+
+func (response CreateVerifyTarget409JSONResponse) VisitCreateVerifyTargetResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type CreateVerifyTarget422JSONResponse Error
+
+func (response CreateVerifyTarget422JSONResponse) VisitCreateVerifyTargetResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(422)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type CreateVerifyTarget500JSONResponse struct{ InternalJSONResponse }
+
+func (response CreateVerifyTarget500JSONResponse) VisitCreateVerifyTargetResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type DeleteVerifyTargetRequestObject struct {
+	Id int64 `json:"id"`
+}
+
+type DeleteVerifyTargetResponseObject interface {
+	VisitDeleteVerifyTargetResponse(w http.ResponseWriter) error
+}
+
+type DeleteVerifyTarget204Response struct {
+}
+
+func (response DeleteVerifyTarget204Response) VisitDeleteVerifyTargetResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type DeleteVerifyTarget404JSONResponse Error
+
+func (response DeleteVerifyTarget404JSONResponse) VisitDeleteVerifyTargetResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type DeleteVerifyTarget409JSONResponse Error
+
+func (response DeleteVerifyTarget409JSONResponse) VisitDeleteVerifyTargetResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type DeleteVerifyTarget500JSONResponse struct{ InternalJSONResponse }
+
+func (response DeleteVerifyTarget500JSONResponse) VisitDeleteVerifyTargetResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type TestVerifyTargetRequestObject struct {
+	Id int64 `json:"id"`
+}
+
+type TestVerifyTargetResponseObject interface {
+	VisitTestVerifyTargetResponse(w http.ResponseWriter) error
+}
+
+type TestVerifyTarget200JSONResponse VerifyTarget
+
+func (response TestVerifyTarget200JSONResponse) VisitTestVerifyTargetResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type TestVerifyTarget404JSONResponse Error
+
+func (response TestVerifyTarget404JSONResponse) VisitTestVerifyTargetResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type TestVerifyTarget422JSONResponse Error
+
+func (response TestVerifyTarget422JSONResponse) VisitTestVerifyTargetResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(422)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type TestVerifyTarget500JSONResponse struct{ InternalJSONResponse }
+
+func (response TestVerifyTarget500JSONResponse) VisitTestVerifyTargetResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
 type ListWebhooksRequestObject struct {
 }
 
@@ -3742,6 +4677,18 @@ type StrictServerInterface interface {
 	// Update schedule, freshness and heartbeat configuration.
 	// (PUT /databases/{id}/schedule)
 	PutDatabaseSchedule(ctx context.Context, request PutDatabaseScheduleRequestObject) (PutDatabaseScheduleResponseObject, error)
+	// Custom read-only SQL verification assertions configured for a database.
+	// (GET /databases/{id}/verify-checks)
+	GetDatabaseVerifyChecks(ctx context.Context, request GetDatabaseVerifyChecksRequestObject) (GetDatabaseVerifyChecksResponseObject, error)
+	// Replace custom read-only SQL verification assertions for a database.
+	// (PUT /databases/{id}/verify-checks)
+	PutDatabaseVerifyChecks(ctx context.Context, request PutDatabaseVerifyChecksRequestObject) (PutDatabaseVerifyChecksResponseObject, error)
+	// Restore verification routing mode and bound external verification target for a database.
+	// (GET /databases/{id}/verify-config)
+	GetDatabaseVerifyConfig(ctx context.Context, request GetDatabaseVerifyConfigRequestObject) (GetDatabaseVerifyConfigResponseObject, error)
+	// Update restore verification routing mode and optional external verification target for a database.
+	// (PUT /databases/{id}/verify-config)
+	PutDatabaseVerifyConfig(ctx context.Context, request PutDatabaseVerifyConfigRequestObject) (PutDatabaseVerifyConfigResponseObject, error)
 	// List storage destinations (no secrets).
 	// (GET /destinations)
 	ListDestinations(ctx context.Context, request ListDestinationsRequestObject) (ListDestinationsResponseObject, error)
@@ -3796,6 +4743,21 @@ type StrictServerInterface interface {
 	// Stream the generated restore.sh recovery kit for this backup.
 	// (GET /tasks/{id}/recovery-kit)
 	DownloadRecoveryKit(ctx context.Context, request DownloadRecoveryKitRequestObject) (DownloadRecoveryKitResponseObject, error)
+	// Structured deep restore-verification report for one job.
+	// (GET /tasks/{id}/verify-report)
+	GetTaskVerifyReport(ctx context.Context, request GetTaskVerifyReportRequestObject) (GetTaskVerifyReportResponseObject, error)
+	// List configured external PostgreSQL verification targets (credential-free).
+	// (GET /verify-targets)
+	ListVerifyTargets(ctx context.Context, request ListVerifyTargetsRequestObject) (ListVerifyTargetsResponseObject, error)
+	// Register and live-probe an external PostgreSQL verification target.
+	// (POST /verify-targets)
+	CreateVerifyTarget(ctx context.Context, request CreateVerifyTargetRequestObject) (CreateVerifyTargetResponseObject, error)
+	// Soft-delete an external verification target (refused while referenced by a database).
+	// (DELETE /verify-targets/{id})
+	DeleteVerifyTarget(ctx context.Context, request DeleteVerifyTargetRequestObject) (DeleteVerifyTargetResponseObject, error)
+	// Re-probe a saved external verification target and refresh its cached server version, privileges, and extensions.
+	// (POST /verify-targets/{id}/test)
+	TestVerifyTarget(ctx context.Context, request TestVerifyTargetRequestObject) (TestVerifyTargetResponseObject, error)
 	// List configured webhook targets.
 	// (GET /webhooks)
 	ListWebhooks(ctx context.Context, request ListWebhooksRequestObject) (ListWebhooksResponseObject, error)
@@ -4227,6 +5189,124 @@ func (sh *strictHandler) PutDatabaseSchedule(w http.ResponseWriter, r *http.Requ
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(PutDatabaseScheduleResponseObject); ok {
 		if err := validResponse.VisitPutDatabaseScheduleResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetDatabaseVerifyChecks operation middleware
+func (sh *strictHandler) GetDatabaseVerifyChecks(w http.ResponseWriter, r *http.Request, id int64) {
+	var request GetDatabaseVerifyChecksRequestObject
+
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetDatabaseVerifyChecks(ctx, request.(GetDatabaseVerifyChecksRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetDatabaseVerifyChecks")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetDatabaseVerifyChecksResponseObject); ok {
+		if err := validResponse.VisitGetDatabaseVerifyChecksResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PutDatabaseVerifyChecks operation middleware
+func (sh *strictHandler) PutDatabaseVerifyChecks(w http.ResponseWriter, r *http.Request, id int64) {
+	var request PutDatabaseVerifyChecksRequestObject
+
+	request.Id = id
+
+	var body PutDatabaseVerifyChecksJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.PutDatabaseVerifyChecks(ctx, request.(PutDatabaseVerifyChecksRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutDatabaseVerifyChecks")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PutDatabaseVerifyChecksResponseObject); ok {
+		if err := validResponse.VisitPutDatabaseVerifyChecksResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetDatabaseVerifyConfig operation middleware
+func (sh *strictHandler) GetDatabaseVerifyConfig(w http.ResponseWriter, r *http.Request, id int64) {
+	var request GetDatabaseVerifyConfigRequestObject
+
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetDatabaseVerifyConfig(ctx, request.(GetDatabaseVerifyConfigRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetDatabaseVerifyConfig")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetDatabaseVerifyConfigResponseObject); ok {
+		if err := validResponse.VisitGetDatabaseVerifyConfigResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PutDatabaseVerifyConfig operation middleware
+func (sh *strictHandler) PutDatabaseVerifyConfig(w http.ResponseWriter, r *http.Request, id int64) {
+	var request PutDatabaseVerifyConfigRequestObject
+
+	request.Id = id
+
+	var body PutDatabaseVerifyConfigJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.PutDatabaseVerifyConfig(ctx, request.(PutDatabaseVerifyConfigRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutDatabaseVerifyConfig")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PutDatabaseVerifyConfigResponseObject); ok {
+		if err := validResponse.VisitPutDatabaseVerifyConfigResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -4691,6 +5771,139 @@ func (sh *strictHandler) DownloadRecoveryKit(w http.ResponseWriter, r *http.Requ
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(DownloadRecoveryKitResponseObject); ok {
 		if err := validResponse.VisitDownloadRecoveryKitResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetTaskVerifyReport operation middleware
+func (sh *strictHandler) GetTaskVerifyReport(w http.ResponseWriter, r *http.Request, id int64) {
+	var request GetTaskVerifyReportRequestObject
+
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetTaskVerifyReport(ctx, request.(GetTaskVerifyReportRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetTaskVerifyReport")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetTaskVerifyReportResponseObject); ok {
+		if err := validResponse.VisitGetTaskVerifyReportResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListVerifyTargets operation middleware
+func (sh *strictHandler) ListVerifyTargets(w http.ResponseWriter, r *http.Request) {
+	var request ListVerifyTargetsRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.ListVerifyTargets(ctx, request.(ListVerifyTargetsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListVerifyTargets")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListVerifyTargetsResponseObject); ok {
+		if err := validResponse.VisitListVerifyTargetsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CreateVerifyTarget operation middleware
+func (sh *strictHandler) CreateVerifyTarget(w http.ResponseWriter, r *http.Request) {
+	var request CreateVerifyTargetRequestObject
+
+	var body CreateVerifyTargetJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.CreateVerifyTarget(ctx, request.(CreateVerifyTargetRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreateVerifyTarget")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CreateVerifyTargetResponseObject); ok {
+		if err := validResponse.VisitCreateVerifyTargetResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DeleteVerifyTarget operation middleware
+func (sh *strictHandler) DeleteVerifyTarget(w http.ResponseWriter, r *http.Request, id int64) {
+	var request DeleteVerifyTargetRequestObject
+
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.DeleteVerifyTarget(ctx, request.(DeleteVerifyTargetRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeleteVerifyTarget")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DeleteVerifyTargetResponseObject); ok {
+		if err := validResponse.VisitDeleteVerifyTargetResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// TestVerifyTarget operation middleware
+func (sh *strictHandler) TestVerifyTarget(w http.ResponseWriter, r *http.Request, id int64) {
+	var request TestVerifyTargetRequestObject
+
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.TestVerifyTarget(ctx, request.(TestVerifyTargetRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "TestVerifyTarget")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(TestVerifyTargetResponseObject); ok {
+		if err := validResponse.VisitTestVerifyTargetResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

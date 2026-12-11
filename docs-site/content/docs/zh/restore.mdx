@@ -6,6 +6,15 @@ description: 恢复套件、独立恢复（无元数据库）与三类密钥事�
 import { Callout } from "fumadocs-ui/components/callout";
 import { Step, Steps } from "fumadocs-ui/components/steps";
 
+## 自动恢复验证（对象全集、逐表行数与自定义只读 SQL 断言）
+
+启用自动恢复验证（`SB_VERIFY_ENABLED=1`）后，SupaCove 会在内置 PostgreSQL 19 临时实例（`embedded` 路由）或指定外置 PostgreSQL 13+ 实例（`external` 路由）上自动完成以下四层深度核对，并将结构化报告持久化至 `GET /api/tasks/{id}/verify-report`（控制台「最近备份」中可点击行数徽章按需展开）：
+
+1. **归档 TOC 对象全集精确核对**：解析 `pg_restore --list` 归档目录，逐一核对非系统、非扩展对象集合（普通表与分区父表、视图、物化视图、序列、外表、索引与 `indisvalid`/`indisready` 健康状态、非内部触发器、函数/过程重载、扩展与 Large Objects）；同时校验 `manifest.json` 的 SHA-256 完整性。
+2. **受控预算的逐表行数核对**：仅对物理表（`relkind = 'r'`，含分区叶表，不对分区父表重复计数）核对恢复行数——单表 `<= 64 MiB`、全库累计 `<= 512 MiB`、最多 500 张表按体积升序执行精确 `COUNT(*)`；超出预算的大表自动回退 `pg_stat_all_tables.n_tup_ins` 并对 0 行结果用 O(1) `EXISTS` 复核，避免大库击穿 `SB_VERIFY_TIMEOUT`。
+3. **静默空表拦截**：备份期通过目录查询（零全表扫描生产库）同时记录 `pg_class.reltuples` 与实时 `pg_stat_all_tables.n_live_tup`；仅当表存在于归档 TOC 且 `reltuples >= 100` 且 `n_live_tup >= 100` 且恢复后经 `EXISTS` 确认为 `0` 行时，直接判定本次验证为 `failed`（既拦截异常空表，又规避清空后未 `ANALYZE` 导致的误报）。
+4. **单库自定义只读 SQL 断言（可选）**：可在控制台总览数据库行（盾形按钮）或 `PUT /api/databases/{id}/verify-checks` 配置最多 20 条单语句 `SELECT`/`WITH` 断言（支持 `truthy`、`non_empty`、`zero_rows` 三种预期）。在**内置模式**下，验证器将所有恢复对象属主降权为 `sb_verify_owner` 并以隔离角色 `sb_verify_reader`（`NOSUPERUSER` + `pg_read_all_data` + `BYPASSRLS`）执行；在**外置超级用户模式**下，则改用仅授予当前临时库 `USAGE`/`SELECT` 的一次性 `NOLOGIN` 角色（`sbv_<inst8>_<job>_<rand6>_r`，绝不授予跨库 `pg_read_all_data`）。两种模式均在显式 `BEGIN TRANSACTION READ ONLY`、`statement_timeout = '5s'`、总限时 `30s` 内执行，且在恢复阶段自动剔除归档中的 `EVENT TRIGGER` / `SHELL` 条目，杜绝提权。
+
 ## 常规恢复：恢复套件
 
 在控制台「备份」页中，每条成功的备份记录右侧都提供 **恢复套件** 与 **下载（桶）** 入口，可直接拉取自包含的 `restore-jobN.sh` 脚本与密文：
@@ -70,6 +79,17 @@ manifest 的 `backupId` 是实例内标识（`job-N`），不是桶内对象键�
 manifest 是自描述的：备份标识（`job-N`，实例内 ID）、服务器版本、表数、SHA-256、
 recipient 指纹；桶内对象键使用的备份 UUID 记录在实例元数据库中。
 元数据库（SQLite）**不是**恢复的前提。
+
+## 扩展支持矩阵、动态预加载与外置验证实例
+
+默认官方镜像内置的 PostgreSQL 19 验证实例已预装标准 `contrib` 及 **6 个轻量高价值扩展**：`pgvector`（`vector`）、`pg_partman`、`pg_cron`、`hypopg`、`pgaudit` 与 `pg_repack`。若源库需要 `postgis`、`http`、`hll`、`roaringbitmap` 或 `timescaledb`，你有两条零妥协路径：
+
+1. **按需扩展镜像（轻量/全量可选）**：使用 `make image-full`（或传入构建参数 `--build-arg PG_EXTRA_EXTS="postgresql-19-postgis-3 ..."`）直接将重型 PGDG 扩展打入自定义运行时镜像。
+2. **外置验证 PostgreSQL 实例（推荐处理 PostGIS / TimescaleDB / 特定主版本）**：在控制台 **存储 → 外置恢复验证实例**（或 `GET/POST /api/verify-targets`、`POST /api/verify-targets/{id}/test`、`DELETE /api/verify-targets/{id}`）注册一台专用、隔离的 PostgreSQL 13+ 实例（也可通过 `SB_VERIFY_TARGET_URI` / `SB_VERIFY_TARGET_URI_FILE` 设置全局兜底），然后在 **总览 → 数据库行（盾形按钮）** 或 `GET/PUT /api/databases/{id}/verify-config` 为每个数据库选择 `auto` / `embedded` / `external` 路由策略与绑定目标：
+   - **单次解密与零多余 `initdb`**：`auto` 模式在解密一次并解析归档 TOC 后，直接扫描内置 PG `.control` 清单，若缺少必需扩展或主版本不兼容则直接路由到外置实例。
+   - **动态 `shared_preload_libraries`（安全白名单）**：内置 PG 会按归档所需扩展自动注入 `pg_stat_statements`、`pgaudit`、`pg_cron`、`auto_explain`，并对 `pg_cron` 强制关闭作业调度（`cron.launch_active_jobs=off`、`cron.max_running_jobs=0`），防止未信任备份里的 `cron.job` 在验证实例中执行。
+   - **外置隔离与零残留**：每次验证创建带本实例标识的独立临时库（`sb_verify_<inst8>_<job>_<ts>_<rand6>`），以 `--no-owner --no-acl --no-tablespaces` 恢复（报告显式标记 `checksSkipped: ["acl"]`）；超级用户目标使用库内限定作用域的一次性 `NOLOGIN` 角色执行只读行校验与 SQL 断言，结束时强制 `DROP DATABASE ... WITH (FORCE)` 并清理角色，启动时还会自动回收超过 1 小时的本实例孤儿临时库。
+   - **TimescaleDB 恢复生命周期钩子**：当归档包含 `timescaledb` 且路由至超级用户外置目标时，自动预装匹配版本并顺序执行 `SELECT timescaledb_pre_restore()` → `pg_restore` → `SELECT timescaledb_post_restore()`，同时在表清单与行核对中对称排除 `_timescaledb_*` 内部 schema。
 
 ## 密钥事故（四种情形）
 

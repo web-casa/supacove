@@ -44,8 +44,14 @@ exit 0
 SQL=""
 for a in "$@"; do SQL="$a"; done
 case "$SQL" in
-  *"CREATE ROLE"*)
+  *"sb_roles_"*)
     printf '%s\n' "$SQL" >> "`+filepath.Join(markerDir, "roles.sql")+`"
+    exit 0 ;;
+  *"pg_largeobject_metadata"*)
+    printf 'REL\037r\037public\037t\037\nLO\037\037\0370\037\n'
+    exit 0 ;;
+  *"_sb_row_audit"*)
+    printf 'public\037t\03742\037exact\n'
     exit 0 ;;
   *"pg_tables"*)
     echo "1"
@@ -144,7 +150,7 @@ func TestVerifierPreInitdbVersionAndPG19SCSGuards(t *testing.T) {
 		MinRestoreMajor:           19,
 		ClientMajor:               19,
 		StandardConformingStrings: "on",
-		Roles:                     []string{"postgres", "verifier", "PUBLIC", "pg_monitor", "app_reader", "o'connor", "role$$dollar"},
+		Roles:                     []string{"postgres", "verifier", "PUBLIC", "pg_monitor", "sb_verify_reader", "app_reader", "o'connor", "role$$dollar"},
 	})
 	if resOK.Status != StatusVerified {
 		t.Fatalf("PG19 verify: status=%q detail=%q, want verified", resOK.Status, resOK.Detail)
@@ -161,15 +167,15 @@ func TestVerifierPreInitdbVersionAndPG19SCSGuards(t *testing.T) {
 		t.Fatalf("roles.sql missing: %v", err)
 	}
 	sqlStr := string(rolesSQL)
-	if !strings.Contains(sqlStr, "app_reader") || !strings.Contains(sqlStr, "o''connor") || !strings.Contains(sqlStr, "role$$dollar") {
-		t.Fatalf("expected non-system roles in precreate SQL: %s", sqlStr)
+	if !strings.Contains(sqlStr, "'postgres'") || !strings.Contains(sqlStr, "app_reader") || !strings.Contains(sqlStr, "o''connor") || !strings.Contains(sqlStr, "role$$dollar") {
+		t.Fatalf("expected postgres and non-system roles in precreate SQL: %s", sqlStr)
 	}
 	if strings.HasPrefix(sqlStr, "DO $$") {
 		t.Fatalf("precreate SQL must use unique dollar-quote tag rather than fixed DO $$: %s", sqlStr)
 	}
-	for _, skip := range []string{"'postgres'", "'verifier'", "'PUBLIC'", "'pg_monitor'"} {
+	for _, skip := range []string{"'verifier'", "'PUBLIC'", "'pg_monitor'", "'sb_verify_reader'"} {
 		if strings.Contains(sqlStr, skip) {
-			t.Fatalf("system role %s should have been skipped in precreate SQL: %s", skip, sqlStr)
+			t.Fatalf("reserved/system role %s should have been skipped in precreate SQL: %s", skip, sqlStr)
 		}
 	}
 }

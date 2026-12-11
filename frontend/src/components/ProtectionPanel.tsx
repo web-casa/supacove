@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { DatabaseZap, Plus } from "lucide-react";
+import type { Task } from "../api/client";
 import { useI18n } from "../i18n";
 import { errorMessage } from "../lib/format";
 import { overviewQuery, tasksQuery } from "../lib/queries";
@@ -19,8 +20,20 @@ export function ProtectionPanel() {
   const overview = useQuery(overviewQuery);
   const tasks = useQuery(tasksQuery);
   const [adding, setAdding] = useState(false);
-  const [scheduleFor, setScheduleFor] = useState<number | null>(null);
+  const [drawer, setDrawer] = useState<{
+    databaseId: number;
+    kind: "schedule" | "verifyChecks";
+  } | null>(null);
   const dbs = overview.data ? bySeverity(overview.data.databases) : [];
+  const tasksByDb = useMemo(() => {
+    const map = new Map<number, Task[]>();
+    for (const task of tasks.data?.tasks ?? []) {
+      const list = map.get(task.databaseId);
+      if (list) list.push(task);
+      else map.set(task.databaseId, [task]);
+    }
+    return map;
+  }, [tasks.data?.tasks]);
 
   return (
     <Panel
@@ -87,16 +100,32 @@ export function ProtectionPanel() {
             <DatabaseRow
               key={d.databaseId}
               entry={d}
-              tasks={(tasks.data?.tasks ?? []).filter(
-                (t) => t.databaseId === d.databaseId,
-              )}
-              scheduleOpen={scheduleFor === d.databaseId}
+              tasks={tasksByDb.get(d.databaseId) ?? []}
+              scheduleOpen={
+                drawer?.databaseId === d.databaseId &&
+                drawer.kind === "schedule"
+              }
+              verifyChecksOpen={
+                drawer?.databaseId === d.databaseId &&
+                drawer.kind === "verifyChecks"
+              }
               onToggleSchedule={() =>
-                setScheduleFor(
-                  scheduleFor === d.databaseId ? null : d.databaseId,
+                setDrawer(
+                  drawer?.databaseId === d.databaseId &&
+                    drawer.kind === "schedule"
+                    ? null
+                    : { databaseId: d.databaseId, kind: "schedule" },
                 )
               }
-              onCloseSchedule={() => setScheduleFor(null)}
+              onToggleVerifyChecks={() =>
+                setDrawer(
+                  drawer?.databaseId === d.databaseId &&
+                    drawer.kind === "verifyChecks"
+                    ? null
+                    : { databaseId: d.databaseId, kind: "verifyChecks" },
+                )
+              }
+              onCloseDrawer={() => setDrawer(null)}
             />
           ))}
         </div>

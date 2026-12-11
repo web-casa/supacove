@@ -34,6 +34,7 @@ import (
 	"github.com/web-casa/supacove/backend/internal/jobs"
 	"github.com/web-casa/supacove/backend/internal/limiter"
 	"github.com/web-casa/supacove/backend/internal/outbox"
+	"github.com/web-casa/supacove/backend/internal/pgclient"
 	"github.com/web-casa/supacove/backend/internal/scheduler"
 	"github.com/web-casa/supacove/backend/internal/server"
 	"github.com/web-casa/supacove/backend/internal/staging"
@@ -221,6 +222,12 @@ func detectPGBin() (string, error) {
 func runServe() error {
 	log := newLogger()
 	cfg := mustLoadConfig(log)
+	if err := pgclient.SetRootCAFile(cfg.PGRootCAFile); err != nil {
+		return fmt.Errorf("load SB_PG_SSLROOTCERT: %w", err)
+	}
+	if cfg.PGRootCAFile != "" {
+		log.Info("custom PostgreSQL root CA configured", "file", cfg.PGRootCAFile)
+	}
 
 	// Lock first, then create the secret: two concurrent first starts would
 	// otherwise race to write different keys (review P1-04).
@@ -245,6 +252,10 @@ func runServe() error {
 	// Refuse to serve on top of a database written by a NEWER binary.
 	if err := store.CheckSchemaCompatibility(ctx); err != nil {
 		return err
+	}
+	instanceID, err := jobs.EnsureInstanceID(store.DB)
+	if err != nil {
+		return fmt.Errorf("ensure instance id: %w", err)
 	}
 
 	authStore := auth.NewStore(store.DB)
@@ -326,8 +337,13 @@ func runServe() error {
 			runner.SetVerifier(ver)
 			runner.SetVerifyIdentity(strings.TrimSpace(string(identityRaw)))
 			runner.SetVerifyTimeout(cfg.VerifyTimeout)
-			log.Info("restore verification ENABLED (ADR-004: same-UID embedded PostgreSQL; NOT a sandbox)",
-				"pg_bin", pgBin, "timeout", cfg.VerifyTimeout.String())
+			runner.SetExternalVerifierDefaults(cfg.VerifyMode, cfg.VerifyTargetURI, instanceID)
+			sweepCtx, sweepCancel := context.WithTimeout(ctx, 15*time.Second)
+			runner.SweepExternalResiduals(sweepCtx)
+			sweepCancel()
+			log.Info("restore verification ENABLED (ADR-004: same-UID embedded PostgreSQL / optional external target; NOT a sandbox)",
+				"pg_bin", pgBin, "timeout", cfg.VerifyTimeout.String(), "mode", cfg.VerifyMode,
+				"has_env_external_target", cfg.VerifyTargetURI != "", "instance_id", instanceID)
 		}
 	} else {
 		log.Info("restore verification disabled (set SB_VERIFY_ENABLED=1 with SB_VERIFY_IDENTITY_FILE to enable; see ADR-004)")

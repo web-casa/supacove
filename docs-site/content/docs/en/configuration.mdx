@@ -51,6 +51,10 @@ All configuration is via environment variables; there is no config file.
 | `SB_VERIFY_IDENTITY_FILE` | empty | required when verification is on; must be a regular, non-symlink file readable by the runtime user with no group/other permissions (0600 or 0400) |
 | `SB_VERIFY_PGBIN` | empty | override server binaries for the throwaway instance |
 | `SB_VERIFY_TIMEOUT` | `5m` | wall-clock budget per automatic restore verification run (e.g. `30m` for multi-GB databases) |
+| `SB_VERIFY_MODE` | `auto` | instance default verification routing mode: `auto` (embedded PG 19 first, auto-route to external target on missing extensions/version mismatch), `embedded`, or `external` |
+| `SB_VERIFY_TARGET_URI` | empty | optional global fallback external verification PostgreSQL URI (validated at startup, mutually exclusive with `SB_VERIFY_TARGET_URI_FILE`); you can also manage instance-level targets under Storage → External verification instances and bind routing per database from the Overview database row (`/api/databases/{id}/verify-config`) |
+| `SB_VERIFY_TARGET_URI_FILE` | empty | read the global fallback external verification URI from a 0600 regular, non-symlink file (mutually exclusive with `SB_VERIFY_TARGET_URI`) |
+| `SB_PG_SSLROOTCERT` | empty | optional custom PEM root CA bundle trusted by both `pgx` and `libpq` subprocesses for `sslmode=verify-ca` / `verify-full` against internal PostgreSQL instances |
 
 <Callout type="warn">
 Enabling verification hands the decryption identity to the running instance —

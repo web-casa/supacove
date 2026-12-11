@@ -232,6 +232,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/tasks/{id}/verify-report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Structured deep restore-verification report for one job.
+         * @description Returns the bounded JSON proof produced by the embedded restore verifier (object inventory, per-table row counts, invalid indexes, silent-empty violations, and custom read-only SQL check results). Fetched on demand so /tasks list payloads stay small.
+         */
+        get: operations["getTaskVerifyReport"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/tasks/{id}/cancel": {
         parameters: {
             query?: never;
@@ -438,6 +458,100 @@ export interface paths {
          */
         put: operations["putDatabaseSchedule"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/databases/{id}/verify-checks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Custom read-only SQL verification assertions configured for a database. */
+        get: operations["getDatabaseVerifyChecks"];
+        /**
+         * Replace custom read-only SQL verification assertions for a database.
+         * @description Accepts at most 20 single-statement SELECT/WITH read-only assertions. Executed inside the throwaway restored PostgreSQL instance using a hardened NOSUPERUSER role (sb_verify_reader) after stripping superuser ownership from all restored user objects.
+         */
+        put: operations["putDatabaseVerifyChecks"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/databases/{id}/verify-config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Restore verification routing mode and bound external verification target for a database. */
+        get: operations["getDatabaseVerifyConfig"];
+        /** Update restore verification routing mode and optional external verification target for a database. */
+        put: operations["putDatabaseVerifyConfig"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/verify-targets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List configured external PostgreSQL verification targets (credential-free). */
+        get: operations["listVerifyTargets"];
+        put?: never;
+        /**
+         * Register and live-probe an external PostgreSQL verification target.
+         * @description Verifies connectivity, PostgreSQL >= 13, CREATEDB capability, and available extensions. Requires explicit acknowledgement that decrypted backup data will be temporarily restored onto this external PostgreSQL server (`acknowledgeDataCopy: true`). Refuses pointing at the same host:port (or resolved IP:port) as any active managed database unless `allowSameHost: true` is explicitly set.
+         */
+        post: operations["createVerifyTarget"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/verify-targets/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Soft-delete an external verification target (refused while referenced by a database). */
+        delete: operations["deleteVerifyTarget"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/verify-targets/{id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Re-probe a saved external verification target and refresh its cached server version, privileges, and extensions. */
+        post: operations["testVerifyTarget"];
         delete?: never;
         options?: never;
         head?: never;
@@ -977,12 +1091,150 @@ export interface components {
              * @description User tables found in the restored throwaway instance.
              */
             verifyTables?: number;
+            /**
+             * Format: int64
+             * @description Total rows verified across restored physical user tables.
+             */
+            verifyRows?: number;
             /** Format: double */
             verifyDurationSecs?: number;
-            /** @description How verification was proven (e.g. embedded-local:18). */
+            /** @description How verification was proven (e.g. embedded-local:19.0). */
             verifyProfile?: string;
+            /** @description True when a structured deep-verification report is available at /tasks/{id}/verify-report. */
+            hasVerifyReport?: boolean;
             /** @description A generated restore.sh kit is available for download. */
             hasRecoveryKit?: boolean;
+        };
+        VerifySQLCheck: {
+            name: string;
+            sql: string;
+            /** @enum {string} */
+            expect: "truthy" | "non_empty" | "zero_rows";
+        };
+        VerifyChecksRequest: {
+            checks: components["schemas"]["VerifySQLCheck"][];
+        };
+        VerifyChecksResponse: {
+            checks: components["schemas"]["VerifySQLCheck"][];
+        };
+        VerifyObjectSummary: {
+            tablesExpected: number;
+            tablesRestored: number;
+            partitionedTables: number;
+            viewsExpected: number;
+            viewsRestored: number;
+            matviewsExpected: number;
+            matviewsRestored: number;
+            sequencesExpected: number;
+            sequencesRestored: number;
+            foreignTablesExpected: number;
+            foreignTablesRestored: number;
+            indexesExpected: number;
+            indexesRestored: number;
+            invalidIndexes: number;
+            triggersExpected: number;
+            triggersRestored: number;
+            routinesExpected: number;
+            routinesRestored: number;
+            extensionsExpected: number;
+            extensionsRestored: number;
+            largeObjectsExpected: number;
+            largeObjectsRestored: number;
+        };
+        VerifyRowSummary: {
+            /** Format: int64 */
+            totalRestored: number;
+            exactCountedTables: number;
+            statCountedTables: number;
+            emptyViolations?: string[];
+        };
+        VerifyTableRowCheck: {
+            schema: string;
+            name: string;
+            /** Format: int64 */
+            sourceEstRows?: number;
+            /** Format: int64 */
+            restoredRows: number;
+            /** @enum {string} */
+            countMode: "exact" | "stat_ins" | "exists_nonzero";
+            /** @enum {string} */
+            status: "passed" | "empty_violation";
+        };
+        VerifySQLCheckResult: {
+            name: string;
+            /** @enum {string} */
+            expect: "truthy" | "non_empty" | "zero_rows";
+            passed: boolean;
+            /** Format: int64 */
+            durationMs: number;
+            detail: string;
+            error?: string;
+        };
+        VerifyReport: {
+            version: number;
+            tocParsed: boolean;
+            tableCountBasis: string;
+            skippedTocEntries?: number;
+            objects: components["schemas"]["VerifyObjectSummary"];
+            rows: components["schemas"]["VerifyRowSummary"];
+            missingObjects?: string[];
+            invalidIndexes?: string[];
+            tables?: components["schemas"]["VerifyTableRowCheck"][];
+            tablesTruncated?: boolean;
+            sqlChecks?: components["schemas"]["VerifySQLCheckResult"][];
+            warnings?: string[];
+            /** @enum {string} */
+            verifierMode?: "embedded" | "external";
+            preloadedLibraries?: string[];
+            timescaledbHooks?: boolean;
+            checksSkipped?: string[];
+        };
+        /** @enum {string} */
+        VerifyMode: "auto" | "embedded" | "external";
+        DatabaseVerifyConfig: {
+            mode: components["schemas"]["VerifyMode"];
+            /** Format: int64 */
+            targetId?: number | null;
+        };
+        DatabaseVerifyConfigUpdate: {
+            mode: components["schemas"]["VerifyMode"];
+            /** Format: int64 */
+            targetId?: number | null;
+        };
+        VerifyTarget: {
+            /** Format: int64 */
+            id: number;
+            name: string;
+            host: string;
+            port: string;
+            dbname: string;
+            sslMode: string;
+            serverVersion: string;
+            serverMajor: number;
+            availableExts: string[];
+            isSuperuser: boolean;
+            allowSameHost: boolean;
+            /** Format: int64 */
+            dataAckAt: number;
+            /** Format: int64 */
+            createdAt: number;
+            /** Format: int64 */
+            updatedAt: number;
+        };
+        VerifyTargetList: {
+            targets: components["schemas"]["VerifyTarget"][];
+        };
+        VerifyTargetCreate: {
+            name: string;
+            /** Format: password */
+            connectionUri: string;
+            /** @description Must be true to confirm decrypted backups may be temporarily restored on this external server. */
+            acknowledgeDataCopy: boolean;
+            /**
+             * @description Explicit opt-in to allow pointing at the same host:port as an active managed database.
+             * @default false
+             */
+            allowSameHost: boolean;
         };
         TaskList: {
             tasks: components["schemas"]["Task"][];
@@ -1596,6 +1848,38 @@ export interface operations {
             500: components["responses"]["Internal"];
         };
     };
+    getTaskVerifyReport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The verification report. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VerifyReport"];
+                };
+            };
+            /** @description Unknown job or no verification report recorded. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            500: components["responses"]["Internal"];
+        };
+    };
     cancelTask: {
         parameters: {
             query?: never;
@@ -2125,6 +2409,313 @@ export interface operations {
             };
             /** @description Unknown id. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            500: components["responses"]["Internal"];
+        };
+    };
+    getDatabaseVerifyChecks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Configured assertions. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VerifyChecksResponse"];
+                };
+            };
+            /** @description Unknown database id. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            500: components["responses"]["Internal"];
+        };
+    };
+    putDatabaseVerifyChecks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VerifyChecksRequest"];
+            };
+        };
+        responses: {
+            /** @description Saved assertions. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VerifyChecksResponse"];
+                };
+            };
+            /** @description Invalid check name, expect mode, or disallowed SQL syntax. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unknown database id. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            500: components["responses"]["Internal"];
+        };
+    };
+    getDatabaseVerifyConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current verification routing configuration. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatabaseVerifyConfig"];
+                };
+            };
+            /** @description Unknown database id. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            500: components["responses"]["Internal"];
+        };
+    };
+    putDatabaseVerifyConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DatabaseVerifyConfigUpdate"];
+            };
+        };
+        responses: {
+            /** @description Saved verification routing configuration. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatabaseVerifyConfig"];
+                };
+            };
+            /** @description Invalid mode or unknown verify target id. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unknown database id. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            500: components["responses"]["Internal"];
+        };
+    };
+    listVerifyTargets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Active external verification targets. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VerifyTargetList"];
+                };
+            };
+            500: components["responses"]["Internal"];
+        };
+    };
+    createVerifyTarget: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VerifyTargetCreate"];
+            };
+        };
+        responses: {
+            /** @description Probed and saved. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VerifyTarget"];
+                };
+            };
+            /** @description Invalid name, connection URI, missing data-copy acknowledgement, or blocked host. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Duplicate target name or same-host conflict with a managed database. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Live probe failed (unreachable, PG < 13, or lacks CREATEDB). */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            500: components["responses"]["Internal"];
+        };
+    };
+    deleteVerifyTarget: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unknown id. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Still referenced by one or more active databases (`in_use`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            500: components["responses"]["Internal"];
+        };
+    };
+    testVerifyTarget: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Live probe passed and metadata updated. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VerifyTarget"];
+                };
+            };
+            /** @description Unknown id. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Live probe failed. */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
