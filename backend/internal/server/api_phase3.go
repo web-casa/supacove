@@ -348,6 +348,11 @@ func (a *apiService) DownloadTask(ctx context.Context, request api.DownloadTaskR
 		return api.DownloadTask404JSONResponse{Code: "not_available", Message: i18n.T(ctx, "no artifact available for this task", "该任务没有可下载工件")}, nil
 	}
 
+	artifactExt := ".dump.age"
+	if t.ArchiveFormat == "directory_tar" || strings.HasSuffix(t.RemoteObjectKey, ".dir.tar.age") {
+		artifactExt = ".dir.tar.age"
+	}
+
 	// 1) Fast path: local staged ciphertext exists.
 	artifactPath, err := a.srv.runner.TaskArtifactPath(ctx, request.Id)
 	if err != nil {
@@ -355,11 +360,14 @@ func (a *apiService) DownloadTask(ctx context.Context, request api.DownloadTaskR
 		return api.DownloadTask500JSONResponse{InternalJSONResponse: internalBody(ctx)}, nil
 	}
 	if artifactPath != "" {
+		if strings.HasSuffix(artifactPath, ".dir.tar.age") {
+			artifactExt = ".dir.tar.age"
+		}
 		if f, st, oerr := openUnderStaging(a.srv.stagingDir, artifactPath); oerr == nil {
 			return api.DownloadTask200ApplicationoctetStreamResponse{
 				Body: f,
 				Headers: api.DownloadTask200ResponseHeaders{
-					ContentDisposition: fmt.Sprintf(`attachment; filename="backup-job%d.dump.age"`, request.Id),
+					ContentDisposition: fmt.Sprintf(`attachment; filename="backup-job%d%s"`, request.Id, artifactExt),
 				},
 				ContentLength: st.Size(),
 			}, nil
@@ -420,7 +428,7 @@ func (a *apiService) DownloadTask(ctx context.Context, request api.DownloadTaskR
 	return api.DownloadTask200ApplicationoctetStreamResponse{
 		Body: &cancelOnCloseReader{ReadCloser: rc, cancel: dlCancel},
 		Headers: api.DownloadTask200ResponseHeaders{
-			ContentDisposition: fmt.Sprintf(`attachment; filename="backup-job%d.dump.age"`, request.Id),
+			ContentDisposition: fmt.Sprintf(`attachment; filename="backup-job%d%s"`, request.Id, artifactExt),
 		},
 		ContentLength: contentLength,
 	}, nil

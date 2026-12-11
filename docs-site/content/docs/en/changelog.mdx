@@ -7,6 +7,25 @@ import { Callout } from "fumadocs-ui/components/callout";
 
 This page summarizes notable SupaCove releases and upcoming changes; the full technical log lives in the repository's `CHANGELOG.md`.
 
+## v0.5.1 (2026-12-11)
+
+### Added
+- **Deep table, row & object-level restore verification with custom read-only SQL checks**:
+  - Strict archive TOC parsing (`pg_restore --list`) cross-checks restored user tables (including partitioned parents), views, materialized views, sequences, foreign tables, indexes (failing on invalid/unready indexes), triggers, routines, extensions, and large objects.
+  - Zero-full-scan source baselines (`reltuples` + `pg_stat_all_tables.n_live_tup`, capped at 5,000 tables), budgeted per-table row auditing (exact `COUNT(*)` up to 64 MiB/table, 512 MiB total; `n_tup_ins` + `EXISTS` fallback), and silent-empty-table failure detection.
+  - Per-database read-only SQL assertions (`GET/PUT /api/databases/{id}/verify-checks`, `truthy`/`non_empty`/`zero_rows`) executed under hardened `NOSUPERUSER` roles inside `BEGIN TRANSACTION READ ONLY`, surfaced via `GET /api/tasks/{id}/verify-report` and expandable console drawers.
+- **PG 19 extension matrix, dynamic `shared_preload_libraries`, external verification targets & TimescaleDB hooks**:
+  - Preinstalled 6 lightweight PG 19 extensions (`pgvector`, `pg_partman`, `pg_cron`, `hypopg`, `pgaudit`, `pg_repack`) in the default image plus `make image-full` (`postgis-3`, `http`, `hll`, `roaringbitmap`), allowlisted dynamic `shared_preload_libraries` (`pg_cron` jobs disabled), and zero-`initdb` `.control` pre-checks.
+  - Reusable external PostgreSQL 13+ verification targets (`0019_external_verify_targets.sql`, `/api/verify-targets`, `/api/databases/{id}/verify-config`, `SB_VERIFY_MODE` / `SB_VERIFY_TARGET_URI` / `SB_PG_SSLROOTCERT`), anti-self-target conflict guards, single-decrypt `auto` routing, `DROP DATABASE ... WITH (FORCE)` + instance-scoped orphan sweeps, and TimescaleDB `pre_restore` / `post_restore` hooks.
+- **Multi-host HA URIs, `channel_binding` & read-replica routing**:
+  - Native support for `channel_binding` (`prefer|require|disable` — Neon URIs work out of the box), `target_session_attrs` (`any|read-write|read-only|primary|standby|prefer-standby`, with read-only/standby attrs rejected on external verification targets), and up to 8 comma-separated HA hosts (including bracketed IPv6, up to 2,048 bytes) with per-host `netguard` SSRF pinning and 1:1 `hostaddr` mapping.
+- **Per-database schema/table-data filters, companion globals & parallel `-Fd` dump/restore**:
+  - Added per-database backup options (`0020_pg_dump_options.sql`, `GET/PUT /api/databases/{id}/backup-options`, console drawer) for lowercase `includeSchemas`, `excludeSchemas`, and `excludeTableData`, with fail-closed pre-dump catalog guards (existence, partitioned-parent rejection, cross-schema extension dependency detection, zero-hit guard, explicit `--blobs`) and `data_excluded` deep-verify status.
+  - Added optional companion `pg_dumpall --globals-only` encrypted exports (`.globals.sql.age`, automatic `--no-role-passwords` for non-superusers) integrated across S3/SFTP/WebDAV upload, resume, reconcile, prune, `GET /api/tasks/{id}/globals`, and hardened `SUPACOVE_APPLY_GLOBALS=1` in `restore.sh`.
+  - Added parallel dump & restore (`dumpJobs` / `restoreJobs` 1–8): `dumpJobs >= 2` runs `pg_dump -Fd -j N` in an isolated `dumpwork/` (`0700`) streamed directly into a deterministic tar + `age` `.dir.tar.age` artifact, with zero-trust allowlist extraction in both the verifier and `restore.sh` and parallel `pg_restore --jobs` (automatically `1` for TimescaleDB).
+
+---
+
 ## v0.4.0 (2026-12-11)
 
 ### Added

@@ -238,7 +238,7 @@ const raw = {
     "Contains “#”. If it is part of the password, write it as %23 — or switch to “Enter details”, which encodes it for you.",
   "conn.err.missingUser": "Missing the user (expected user:password@host).",
   "conn.err.unclosedV6": "Unclosed “[” in the IPv6 host.",
-  "conn.err.multiHost": "Multi-host lists are not supported — give one host.",
+  "conn.err.multiHost": "At most {max} hosts are allowed in a multi-host URI.",
   "conn.err.missingHost": "Missing the host.",
   "conn.err.badPort":
     "“{port}” is not a valid port. If the password contains “:”, “/” or “@”, switch to “Enter details”.",
@@ -246,6 +246,10 @@ const raw = {
   "conn.err.placeholderPassword":
     "The password is still the placeholder {ph} — replace it with the real database password.",
   "conn.err.badSsl": "“{mode}” is not a valid sslmode.",
+  "conn.err.badChannelBinding":
+    "“{value}” is not a valid channel_binding (use prefer, require, or disable).",
+  "conn.err.badSessionAttrs":
+    "“{value}” is not a valid target_session_attrs value.",
   "conn.err.tooLong": "Connection strings are limited to {n} characters.",
   "conn.warn.noPassword":
     "No password in the string. The connection test will fail unless the server allows that.",
@@ -650,6 +654,39 @@ const raw = {
   "verifyTargets.toast.created": "External verification target “{name}” added.",
   "verifyTargets.toast.probed": "“{name}” re-probed (PG {major}, {n} extensions).",
   "verifyTargets.toast.removed": "External verification target “{name}” removed.",
+
+  // v0.5.1 Backup options, globals & parallel dump/restore
+  "dbrow.backupOptionsTip": "Dump filters, cluster globals & parallel jobs",
+  "backupOpts.title": "Backup options for “{name}”",
+  "backupOpts.loading": "Loading backup options…",
+  "backupOpts.loadError": "Could not load backup options: {msg}",
+  "backupOpts.includeSchemas": "Include schemas",
+  "backupOpts.includeSchemasHint":
+    "Optional lowercase PostgreSQL schema names (comma or newline separated). Leave empty for all user schemas.",
+  "backupOpts.excludeSchemas": "Exclude schemas",
+  "backupOpts.excludeSchemasHint":
+    "Optional lowercase schemas to omit (e.g. staging, scratch). System schemas cannot be listed.",
+  "backupOpts.excludeTableData": "Exclude table data (keep DDL)",
+  "backupOpts.excludeTableDataHint":
+    "Lowercase schema.table entries (e.g. public.audit_logs). Table DDL is backed up, rows are skipped (partitioned parents must list leaf partitions).",
+  "backupOpts.includeGlobals": "Export companion cluster globals (pg_dumpall --globals-only)",
+  "backupOpts.includeGlobalsHint":
+    "Produces an encrypted .globals.sql.age file alongside each backup. Superusers export password hashes; non-superusers automatically use --no-role-passwords.",
+  "backupOpts.dumpJobs": "Parallel dump jobs",
+  "backupOpts.dumpJobsHint":
+    "1 = streaming -Fc (zero plaintext on disk). 2–8 = parallel pg_dump -Fd packed into .dir.tar.age.",
+  "backupOpts.dumpJobsDisclosure":
+    "Parallel dump (jobs ≥ 2) writes an ephemeral plaintext pg_dump -Fd directory under dumpwork/ (0700) while packing and encrypting, then removes it immediately.",
+  "backupOpts.restoreJobs": "Parallel restore jobs",
+  "backupOpts.restoreJobsHint":
+    "Used by automated verification and recovery kits (TimescaleDB restores automatically stay at 1).",
+  "backupOpts.save": "Save options",
+  "backupOpts.saving": "Saving…",
+  "backupOpts.toast.saved": "Backup options saved for “{name}”.",
+  "backups.globals": "Globals",
+  "backups.badge.parallelDir": "-Fd ×{n}",
+  "verifyReport.status.dataExcluded": "Data excluded",
+  "verifyReport.excludedDataTables": "Data excluded: {tables}",
 };
 
 /** Every locale must translate exactly these keys. */

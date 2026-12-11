@@ -50,6 +50,14 @@ type Task struct {
 	VerifyProfile      string  `json:"verifyProfile,omitempty"`
 	HasVerifyReport    bool    `json:"hasVerifyReport"`
 	HasRecoveryKit     bool    `json:"hasRecoveryKit"`
+
+	ArchiveFormat    string `json:"archiveFormat,omitempty"`
+	DumpJobs         int    `json:"dumpJobs,omitempty"`
+	HasGlobals       bool   `json:"hasGlobals"`
+	GlobalsPath      string `json:"-"`
+	GlobalsSHA256    string `json:"-"`
+	GlobalsSize      int64  `json:"-"`
+	RemoteGlobalsKey string `json:"-"`
 }
 
 var ErrNotFound = errors.New("not found")
@@ -70,7 +78,8 @@ func scanTask(scan func(dest ...any) error) (*Task, error) {
 		&cls, &errMsg, &sha, &size, &hasManifestPath,
 		&t.ScheduledAt, &startedAt, &finishedAt, &destinationID, &remoteState, &remoteKey,
 		&t.Platform, &t.VerifyStatus, &t.VerifyDetail, &verifyTables, &verifyRows, &verifyDur,
-		&t.VerifyProfile, &hasVerifyReport, &t.RecoveryKitPath); err != nil {
+		&t.VerifyProfile, &hasVerifyReport, &t.RecoveryKitPath,
+		&t.ArchiveFormat, &t.DumpJobs, &t.GlobalsPath, &t.GlobalsSHA256, &t.GlobalsSize, &t.RemoteGlobalsKey); err != nil {
 		return nil, err
 	}
 	if destinationID.Valid {
@@ -87,6 +96,14 @@ func scanTask(scan func(dest ...any) error) (*Task, error) {
 	// recorded (round-2 P2-02: a stale reference must not advertise a
 	// download that 404s).
 	t.HasRecoveryKit = t.RecoveryKitPath != "" && regularFileExists(t.RecoveryKitPath)
+	t.HasGlobals = (t.GlobalsPath != "" && regularFileExists(t.GlobalsPath)) ||
+		(t.RemoteState == "committed" && t.RemoteGlobalsKey != "")
+	if t.ArchiveFormat == "" {
+		t.ArchiveFormat = "custom"
+	}
+	if t.DumpJobs <= 0 {
+		t.DumpJobs = 1
+	}
 	t.VerifyTables = verifyTables
 	t.VerifyRows = verifyRows
 	t.VerifyDurationSecs = verifyDur
@@ -107,7 +124,10 @@ const taskColumns = `id, database_id, status, attempt, cancel_requested,
 	scheduled_at, started_at, finished_at, destination_id, remote_state, remote_object_key,
 	COALESCE(platform,''), COALESCE(verify_status,''), COALESCE(verify_detail,''),
 	verify_tables, verify_rows, verify_duration_secs, COALESCE(verify_profile,''),
-	(verify_report != ''), COALESCE(recovery_kit_path,'')`
+	(verify_report != ''), COALESCE(recovery_kit_path,''),
+	COALESCE(archive_format,'custom'), COALESCE(dump_jobs,1),
+	COALESCE(globals_path,''), COALESCE(globals_sha256,''), COALESCE(globals_size,0),
+	COALESCE(remote_globals_key,'')`
 
 // GetTask loads one job.
 func GetTask(dbh *sql.DB, id int64) (*Task, error) {

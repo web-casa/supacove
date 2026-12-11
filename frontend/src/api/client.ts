@@ -116,6 +116,8 @@ type DatabaseVerifyConfig =
   operations["getDatabaseVerifyConfig"]["responses"]["200"]["content"]["application/json"];
 type DatabaseVerifyConfigUpdate =
   operations["putDatabaseVerifyConfig"]["requestBody"]["content"]["application/json"];
+type DatabaseBackupOptions =
+  operations["getDatabaseBackupOptions"]["responses"]["200"]["content"]["application/json"];
 
 export type {
   Overview,
@@ -144,6 +146,7 @@ export type {
   VerifyTargetCreate,
   DatabaseVerifyConfig,
   DatabaseVerifyConfigUpdate,
+  DatabaseBackupOptions,
 };
 
 export const api = {
@@ -277,6 +280,22 @@ export const api = {
     }),
   stats: ({ signal }: { signal?: AbortSignal } = {}) =>
     request<StatsSummary>("/api/stats", { signal }),
+  getBackupOptions: (
+    databaseId: number,
+    { signal }: { signal?: AbortSignal } = {},
+  ) =>
+    request<DatabaseBackupOptions>(
+      `/api/databases/${databaseId}/backup-options`,
+      { signal },
+    ),
+  putBackupOptions: (databaseId: number, body: DatabaseBackupOptions) =>
+    request<DatabaseBackupOptions>(
+      `/api/databases/${databaseId}/backup-options`,
+      {
+        method: "PUT",
+        body: JSON.stringify(body),
+      },
+    ),
 };
 
 // Kit and artifact downloads are same-origin GETs carrying the session
@@ -285,6 +304,8 @@ export const kitDownloadPath = (taskId: number) =>
   `/api/tasks/${taskId}/recovery-kit`;
 export const artifactDownloadPath = (taskId: number) =>
   `/api/tasks/${taskId}/download`;
+export const globalsDownloadPath = (taskId: number) =>
+  `/api/tasks/${taskId}/globals`;
 export const presignedUrl = async (taskId: number): Promise<string> => {
   const r = await request<{ url: string }>(`/api/tasks/${taskId}/download-url`);
   return r.url;

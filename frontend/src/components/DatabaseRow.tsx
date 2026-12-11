@@ -1,5 +1,12 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { CalendarClock, Pause, Play, ShieldCheck, Trash2 } from "lucide-react";
+import {
+  CalendarClock,
+  Pause,
+  Play,
+  ShieldCheck,
+  SlidersHorizontal,
+  Trash2,
+} from "lucide-react";
 import { api, type OverviewEntry, type Task } from "../api/client";
 import { useI18n } from "../i18n";
 import { errorMessage } from "../lib/format";
@@ -11,6 +18,7 @@ import {
   verifyMeta,
 } from "../lib/status";
 import { useToast } from "../lib/toast";
+import { BackupOptionsForm } from "./BackupOptionsForm";
 import { RunPulse } from "./RunPulse";
 import { ScheduleForm } from "./ScheduleForm";
 import { VerifyChecksForm } from "./VerifyChecksForm";
@@ -28,8 +36,10 @@ interface Props {
   tasks: Task[];
   scheduleOpen: boolean;
   verifyChecksOpen: boolean;
+  backupOptionsOpen: boolean;
   onToggleSchedule: () => void;
   onToggleVerifyChecks: () => void;
+  onToggleBackupOptions: () => void;
   onCloseDrawer: () => void;
 }
 
@@ -38,8 +48,10 @@ export function DatabaseRow({
   tasks,
   scheduleOpen,
   verifyChecksOpen,
+  backupOptionsOpen,
   onToggleSchedule,
   onToggleVerifyChecks,
+  onToggleBackupOptions,
   onCloseDrawer,
 }: Props) {
   const qc = useQueryClient();
@@ -75,7 +87,7 @@ export function DatabaseRow({
 
   return (
     <div
-      className={`trow-group tone-${stripe}${scheduleOpen || verifyChecksOpen ? " trow-open" : ""}`}
+      className={`trow-group tone-${stripe}${scheduleOpen || verifyChecksOpen || backupOptionsOpen ? " trow-open" : ""}`}
       role="rowgroup"
     >
       <div className="trow" role="row">
@@ -159,6 +171,14 @@ export function DatabaseRow({
             tip={t("dbrow.verifyChecksTip")}
             onClick={onToggleVerifyChecks}
           />
+          <Button
+            variant="ghost"
+            size="sm"
+            icon={SlidersHorizontal}
+            aria-expanded={backupOptionsOpen}
+            tip={t("dbrow.backupOptionsTip")}
+            onClick={onToggleBackupOptions}
+          />
           <ConfirmButton
             icon={Trash2}
             tip={t("dbrow.removeTip")}
@@ -183,6 +203,13 @@ export function DatabaseRow({
       )}
       {verifyChecksOpen && (
         <VerifyChecksForm
+          databaseId={entry.databaseId}
+          name={entry.name}
+          onDone={onCloseDrawer}
+        />
+      )}
+      {backupOptionsOpen && (
+        <BackupOptionsForm
           databaseId={entry.databaseId}
           name={entry.name}
           onDone={onCloseDrawer}

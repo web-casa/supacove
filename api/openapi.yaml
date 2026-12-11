@@ -717,6 +717,40 @@ paths:
                 $ref: "#/components/schemas/Error"
         "500":
           $ref: "#/components/responses/Internal"
+  /tasks/{id}/globals:
+    get:
+      operationId: downloadTaskGlobals
+      summary: Stream the optional companion cluster globals ciphertext (pg_dumpall --globals-only, age-encrypted).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      responses:
+        "200":
+          description: The age-encrypted globals SQL bytes.
+          headers:
+            Content-Disposition:
+              description: Attachment filename for the companion globals download.
+              schema:
+                type: string
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "404":
+          description: Unknown id or no companion globals artifact for this backup.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: Remote destination removed or remote object size mismatch (`remote_object_mismatch`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/Internal"
   /tasks/{id}/recovery-kit:
     get:
       operationId: downloadRecoveryKit
@@ -890,6 +924,65 @@ paths:
                 $ref: "#/components/schemas/VerifyChecksResponse"
         "400":
           description: Invalid check name, expect mode, or disallowed SQL syntax.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Unknown database id.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/Internal"
+  /databases/{id}/backup-options:
+    get:
+      operationId: getDatabaseBackupOptions
+      summary: Per-database pg_dump filtering, companion globals export, and parallel dump/restore options.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      responses:
+        "200":
+          description: Current backup options for the database.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DatabaseBackupOptions"
+        "404":
+          description: Unknown database id.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/Internal"
+    put:
+      operationId: putDatabaseBackupOptions
+      summary: Update per-database pg_dump filtering, companion globals export, and parallel dump/restore options.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DatabaseBackupOptions"
+      responses:
+        "200":
+          description: Saved backup options.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DatabaseBackupOptions"
+        "400":
+          description: Invalid schema/table identifier, overlap, or out-of-range job concurrency.
           content:
             application/json:
               schema:
@@ -1873,9 +1966,9 @@ components:
         connectionUri:
           type: string
           minLength: 20
-          maxLength: 500
+          maxLength: 2048
           format: password
-          description: postgres:// URI; stored AES-GCM-encrypted, never returned.
+          description: postgres:// URI (supports multi-host HA, channel_binding, target_session_attrs); stored AES-GCM-encrypted, never returned.
     Task:
       type: object
       required: [id, databaseId, status, attempt]
@@ -1960,6 +2053,18 @@ components:
         hasRecoveryKit:
           type: boolean
           description: A generated restore.sh kit is available for download.
+        archiveFormat:
+          type: string
+          enum: [custom, directory_tar]
+          description: Ciphertext archive format (custom -Fc or parallel directory_tar -Fd).
+        dumpJobs:
+          type: integer
+          minimum: 1
+          maximum: 8
+          description: Parallel pg_dump worker count used for this backup.
+        hasGlobals:
+          type: boolean
+          description: True when a companion pg_dumpall --globals-only encrypted artifact is available at /tasks/{id}/globals.
     VerifySQLCheck:
       type: object
       required: [name, sql, expect]
@@ -2063,7 +2168,7 @@ components:
           enum: [exact, stat_ins, exists_nonzero]
         status:
           type: string
-          enum: [passed, empty_violation]
+          enum: [passed, empty_violation, data_excluded]
     VerifySQLCheckResult:
       type: object
       required: [name, expect, passed, durationMs, detail]
@@ -2117,6 +2222,35 @@ components:
         checksSkipped:
           type: array
           items: { type: string }
+        excludedDataTables:
+          type: array
+          items: { type: string }
+    DatabaseBackupOptions:
+      type: object
+      required: [includeSchemas, excludeSchemas, excludeTableData, includeGlobals, dumpJobs, restoreJobs]
+      properties:
+        includeSchemas:
+          type: array
+          maxItems: 50
+          items: { type: string }
+        excludeSchemas:
+          type: array
+          maxItems: 50
+          items: { type: string }
+        excludeTableData:
+          type: array
+          maxItems: 100
+          items: { type: string }
+        includeGlobals:
+          type: boolean
+        dumpJobs:
+          type: integer
+          minimum: 1
+          maximum: 8
+        restoreJobs:
+          type: integer
+          minimum: 1
+          maximum: 8
     VerifyMode:
       type: string
       enum: [auto, embedded, external]

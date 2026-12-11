@@ -7,6 +7,25 @@ import { Callout } from "fumadocs-ui/components/callout";
 
 本页汇总 SupaCove 的关键版本演进与即将发布的变更；完整技术明细见仓库根目录 `CHANGELOG.md`。
 
+## v0.5.1（2026-12-11）
+
+### 新增能力
+- **表 / 行 / 对象级深度恢复校验与自定义只读 SQL 断言**：
+  - 通过严格解析归档 TOC（`pg_restore --list`），对恢复后的用户表（含分区父表）、视图、物化视图、序列、外部表、索引（自动拦截 invalid/unready 索引）、触发器、函数/过程、扩展与 Large Objects 执行精确清单比对。
+  - 新增零全表扫描的源库基线采集（`reltuples` + `pg_stat_all_tables.n_live_tup`，上限 5,000 表）与有预算的逐表行数核验（单表 ≤ 64 MiB、总计 ≤ 512 MiB 精确 `COUNT(*)`，大表回落 `n_tup_ins` + `EXISTS`）及静默空表拦截。
+  - 新增单库只读 SQL 断言（`GET/PUT /api/databases/{id}/verify-checks`，`truthy`/`non_empty`/`zero_rows`），在独立 `NOSUPERUSER` 沙箱角色与 `BEGIN TRANSACTION READ ONLY` 下安全执行；提供 `GET /api/tasks/{id}/verify-report` 与控制台可展开深度报告抽屉。
+- **PG 19 扩展矩阵、动态 `shared_preload_libraries`、外置验证目标与 TimescaleDB Hooks**：
+  - 默认镜像预装 6 个高频轻量 PG 19 扩展（`pgvector`、`pg_partman`、`pg_cron`、`hypopg`、`pgaudit`、`pg_repack`），并提供 `make image-full`（含 `postgis-3`、`http`、`hll`、`roaringbitmap`）；支持白名单动态 `shared_preload_libraries`（`pg_cron` 后台任务强制关闭）与零 `initdb` `.control` 预检。
+  - 新增可复用外置 PostgreSQL 13+ 验证实例（`0019_external_verify_targets.sql`、`/api/verify-targets`、`/api/databases/{id}/verify-config`、`SB_VERIFY_MODE` / `SB_VERIFY_TARGET_URI` / `SB_PG_SSLROOTCERT`）、反自指冲突保护、单次解密 `auto` 智能路由、临时库 `DROP DATABASE ... WITH (FORCE)` + 实例级孤儿清理，以及 TimescaleDB `pre_restore` / `post_restore` 钩子。
+- **多主机 HA URI、`channel_binding` 与只读从库路由**：
+  - 原生支持 `channel_binding`（`prefer|require|disable`，Neon 官方连接串开箱即用）、`target_session_attrs`（`any|read-write|read-only|primary|standby|prefer-standby`，外置验证目标强制拒绝只读/从库属性）与最多 8 台逗号分隔的多主机 HA URI（含 `[IPv6]:port`，长度上限 `2048` 字节），逐主机执行 `netguard` SSRF 固定与 1:1 `hostaddr` 对齐。
+- **单库 Schema / 排除大表数据过滤、伴生 Globals 导出与并行 `-Fd` 导出/恢复**：
+  - 新增单库备份选项（`0020_pg_dump_options.sql`、`GET/PUT /api/databases/{id}/backup-options` 与控制台配置抽屉）：支持严格小写 `includeSchemas` / `excludeSchemas` / `excludeTableData`，导出前 fail-closed 强断言（存在性、拒绝分区父表、跨 schema 扩展依赖、零命中拦截、显式 `--blobs`），深度校验标为 `data_excluded`。
+  - 新增可选伴生集群全局对象加密导出（`pg_dumpall --globals-only` → `.globals.sql.age`，按 `rolsuper` 自动决定是否附 `--no-role-passwords`），完整贯通 S3/SFTP/WebDAV 上传、启动续传、对账、清理与 `/api/tasks/{id}/globals`，`restore.sh` 支持安全门禁化的 `SUPACOVE_APPLY_GLOBALS=1`。
+  - 新增并行导出/恢复（`dumpJobs` / `restoreJobs` 1–8）：`dumpJobs >= 2` 在独立 `dumpwork/`（`0700`）执行 `pg_dump -Fd -j N` 并流式 tar 直连 `age` 封装为单一 `.dir.tar.age`；验证器与 `restore.sh` 均实施零信任白名单解包与并行 `pg_restore --jobs`（TimescaleDB 自动回落 `1`）。
+
+---
+
 ## v0.4.0（2026-12-11）
 
 ### 新增能力

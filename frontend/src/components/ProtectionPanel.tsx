@@ -22,7 +22,7 @@ export function ProtectionPanel() {
   const [adding, setAdding] = useState(false);
   const [drawer, setDrawer] = useState<{
     databaseId: number;
-    kind: "schedule" | "verifyChecks";
+    kind: "schedule" | "verifyChecks" | "backupOptions";
   } | null>(null);
   const dbs = overview.data ? bySeverity(overview.data.databases) : [];
   const tasksByDb = useMemo(() => {
@@ -109,6 +109,10 @@ export function ProtectionPanel() {
                 drawer?.databaseId === d.databaseId &&
                 drawer.kind === "verifyChecks"
               }
+              backupOptionsOpen={
+                drawer?.databaseId === d.databaseId &&
+                drawer.kind === "backupOptions"
+              }
               onToggleSchedule={() =>
                 setDrawer(
                   drawer?.databaseId === d.databaseId &&
@@ -123,6 +127,14 @@ export function ProtectionPanel() {
                     drawer.kind === "verifyChecks"
                     ? null
                     : { databaseId: d.databaseId, kind: "verifyChecks" },
+                )
+              }
+              onToggleBackupOptions={() =>
+                setDrawer(
+                  drawer?.databaseId === d.databaseId &&
+                    drawer.kind === "backupOptions"
+                    ? null
+                    : { databaseId: d.databaseId, kind: "backupOptions" },
                 )
               }
               onCloseDrawer={() => setDrawer(null)}

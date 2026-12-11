@@ -406,6 +406,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/tasks/{id}/globals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Stream the optional companion cluster globals ciphertext (pg_dumpall --globals-only, age-encrypted). */
+        get: operations["downloadTaskGlobals"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/tasks/{id}/recovery-kit": {
         parameters: {
             query?: never;
@@ -478,6 +495,24 @@ export interface paths {
          * @description Accepts at most 20 single-statement SELECT/WITH read-only assertions. Executed inside the throwaway restored PostgreSQL instance using a hardened NOSUPERUSER role (sb_verify_reader) after stripping superuser ownership from all restored user objects.
          */
         put: operations["putDatabaseVerifyChecks"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/databases/{id}/backup-options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Per-database pg_dump filtering, companion globals export, and parallel dump/restore options. */
+        get: operations["getDatabaseBackupOptions"];
+        /** Update per-database pg_dump filtering, companion globals export, and parallel dump/restore options. */
+        put: operations["putDatabaseBackupOptions"];
         post?: never;
         delete?: never;
         options?: never;
@@ -1041,7 +1076,7 @@ export interface components {
             envTag?: string;
             /**
              * Format: password
-             * @description postgres:// URI; stored AES-GCM-encrypted, never returned.
+             * @description postgres:// URI (supports multi-host HA, channel_binding, target_session_attrs); stored AES-GCM-encrypted, never returned.
              */
             connectionUri: string;
         };
@@ -1104,6 +1139,15 @@ export interface components {
             hasVerifyReport?: boolean;
             /** @description A generated restore.sh kit is available for download. */
             hasRecoveryKit?: boolean;
+            /**
+             * @description Ciphertext archive format (custom -Fc or parallel directory_tar -Fd).
+             * @enum {string}
+             */
+            archiveFormat?: "custom" | "directory_tar";
+            /** @description Parallel pg_dump worker count used for this backup. */
+            dumpJobs?: number;
+            /** @description True when a companion pg_dumpall --globals-only encrypted artifact is available at /tasks/{id}/globals. */
+            hasGlobals?: boolean;
         };
         VerifySQLCheck: {
             name: string;
@@ -1158,7 +1202,7 @@ export interface components {
             /** @enum {string} */
             countMode: "exact" | "stat_ins" | "exists_nonzero";
             /** @enum {string} */
-            status: "passed" | "empty_violation";
+            status: "passed" | "empty_violation" | "data_excluded";
         };
         VerifySQLCheckResult: {
             name: string;
@@ -1188,6 +1232,15 @@ export interface components {
             preloadedLibraries?: string[];
             timescaledbHooks?: boolean;
             checksSkipped?: string[];
+            excludedDataTables?: string[];
+        };
+        DatabaseBackupOptions: {
+            includeSchemas: string[];
+            excludeSchemas: string[];
+            excludeTableData: string[];
+            includeGlobals: boolean;
+            dumpJobs: number;
+            restoreJobs: number;
         };
         /** @enum {string} */
         VerifyMode: "auto" | "embedded" | "external";
@@ -2269,6 +2322,49 @@ export interface operations {
             500: components["responses"]["Internal"];
         };
     };
+    downloadTaskGlobals: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The age-encrypted globals SQL bytes. */
+            200: {
+                headers: {
+                    /** @description Attachment filename for the companion globals download. */
+                    "Content-Disposition"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            /** @description Unknown id or no companion globals artifact for this backup. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Remote destination removed or remote object size mismatch (`remote_object_mismatch`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            500: components["responses"]["Internal"];
+        };
+    };
     downloadRecoveryKit: {
         parameters: {
             query?: never;
@@ -2476,6 +2572,83 @@ export interface operations {
                 };
             };
             /** @description Invalid check name, expect mode, or disallowed SQL syntax. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unknown database id. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            500: components["responses"]["Internal"];
+        };
+    };
+    getDatabaseBackupOptions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current backup options for the database. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatabaseBackupOptions"];
+                };
+            };
+            /** @description Unknown database id. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            500: components["responses"]["Internal"];
+        };
+    };
+    putDatabaseBackupOptions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DatabaseBackupOptions"];
+            };
+        };
+        responses: {
+            /** @description Saved backup options. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatabaseBackupOptions"];
+                };
+            };
+            /** @description Invalid schema/table identifier, overlap, or out-of-range job concurrency. */
             400: {
                 headers: {
                     [name: string]: unknown;

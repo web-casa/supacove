@@ -25,8 +25,21 @@ func TestOrphanCleanupStartupCoversVerifyFetch(t *testing.T) {
 	write("verify-fetch-job7.manifest.json", "{}")
 	write("backup-job7.dump.age", "committed")
 	write("backup-job7.dump.age.manifest.json", "{}")
+	write("backup-job7.dir.tar.age", "committed-dir")
+	write("backup-job7.globals.sql.age", "committed-globals")
 	write("job-creds-9", "creds")
 	write("backup-job8.dump.age.inprogress", "partial")
+	write("backup-job9.dir.tar.age.inprogress", "partial-dir")
+	if err := s.EnsureDumpWork(); err != nil {
+		t.Fatal(err)
+	}
+	staleDumpDir := filepath.Join(s.DumpWorkDir, "job-dumpdir-9-abc")
+	if err := os.MkdirAll(staleDumpDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(staleDumpDir, "toc.dat"), []byte("toc"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	removed, err := s.OrphanCleanupStartup()
 	if err != nil {
@@ -38,7 +51,7 @@ func TestOrphanCleanupStartupCoversVerifyFetch(t *testing.T) {
 	}
 	for _, name := range []string{
 		"verify-fetch-job7.dump.age", "verify-fetch-job7.manifest.json",
-		"job-creds-9", "backup-job8.dump.age.inprogress",
+		"job-creds-9", "backup-job8.dump.age.inprogress", "backup-job9.dir.tar.age.inprogress",
 	} {
 		if !gone[name] {
 			t.Errorf("%s was not removed", name)
@@ -47,7 +60,10 @@ func TestOrphanCleanupStartupCoversVerifyFetch(t *testing.T) {
 			t.Errorf("%s still on disk", name)
 		}
 	}
-	for _, name := range []string{"backup-job7.dump.age", "backup-job7.dump.age.manifest.json"} {
+	if _, err := os.Stat(staleDumpDir); !os.IsNotExist(err) {
+		t.Errorf("stale dumpwork dir still on disk")
+	}
+	for _, name := range []string{"backup-job7.dump.age", "backup-job7.dump.age.manifest.json", "backup-job7.dir.tar.age", "backup-job7.globals.sql.age"} {
 		if gone[name] {
 			t.Errorf("%s is a committed artifact and must survive the sweep", name)
 		}

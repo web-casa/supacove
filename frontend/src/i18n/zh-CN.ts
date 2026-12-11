@@ -226,7 +226,7 @@ export const zhCN: Dict = {
     "包含“#”。如果它是密码的一部分，请写成 %23——或改用“填写明细”，会自动编码。",
   "conn.err.missingUser": "缺少用户（应为 user:password@host）。",
   "conn.err.unclosedV6": "IPv6 主机的“[”未闭合。",
-  "conn.err.multiHost": "不支持多主机列表——请只给一个主机。",
+  "conn.err.multiHost": "多主机连接串最多支持 {max} 个主机。",
   "conn.err.missingHost": "缺少主机。",
   "conn.err.badPort":
     "端口“{port}”无效。如果密码包含“:”、“/”或“@”，请改用“填写明细”。",
@@ -234,6 +234,10 @@ export const zhCN: Dict = {
   "conn.err.placeholderPassword":
     "密码仍是占位符 {ph}——请替换为真实数据库密码。",
   "conn.err.badSsl": "“{mode}”不是有效的 sslmode。",
+  "conn.err.badChannelBinding":
+    "“{value}”不是有效的 channel_binding（仅支持 prefer、require 或 disable）。",
+  "conn.err.badSessionAttrs":
+    "“{value}”不是有效的 target_session_attrs 参数值。",
   "conn.err.tooLong": "连接串不能超过 {n} 个字符。",
   "conn.warn.noPassword":
     "连接串中没有密码。除非服务器允许，否则连接测试会失败。",
@@ -624,4 +628,37 @@ export const zhCN: Dict = {
   "verifyTargets.toast.created": "已添加外置验证实例 “{name}”。",
   "verifyTargets.toast.probed": "“{name}” 探测成功（PG {major}，{n} 个扩展）。",
   "verifyTargets.toast.removed": "已删除外置验证实例 “{name}”。",
+
+  // v0.5.1 备份选项、伴生全局对象与并行导出/恢复
+  "dbrow.backupOptionsTip": "导出过滤、伴生全局对象与并行任务数",
+  "backupOpts.title": "“{name}” 的备份选项",
+  "backupOpts.loading": "正在加载备份选项…",
+  "backupOpts.loadError": "无法加载备份选项：{msg}",
+  "backupOpts.includeSchemas": "仅包含指定 Schema",
+  "backupOpts.includeSchemasHint":
+    "可选，小写 PostgreSQL schema 名（逗号或换行分隔）；留空表示备份全部用户 schema。",
+  "backupOpts.excludeSchemas": "排除指定 Schema",
+  "backupOpts.excludeSchemasHint":
+    "可选，需要排除的小写 schema（如 staging、scratch）；系统 schema 不可填写。",
+  "backupOpts.excludeTableData": "排除大表数据（仅保留表结构）",
+  "backupOpts.excludeTableDataHint":
+    "小写 schema.table（如 public.audit_logs）。保留建表 DDL、跳过行数据（分区父表需填写具体子分区表名）。",
+  "backupOpts.includeGlobals": "同时导出伴生集群全局对象（pg_dumpall --globals-only）",
+  "backupOpts.includeGlobalsHint":
+    "每次备份附带生成加密的 .globals.sql.age 文件。超级用户导出含角色密码哈希，非超级用户自动附加 --no-role-passwords。",
+  "backupOpts.dumpJobs": "并行导出并发度（dumpJobs）",
+  "backupOpts.dumpJobsHint":
+    "1 = 流式 -Fc（零明文落盘）；2–8 = 并行 pg_dump -Fd 封装为单一 .dir.tar.age 密文。",
+  "backupOpts.dumpJobsDisclosure":
+    "并行导出（并发度 ≥ 2）会在独立 dumpwork/（0700 权限）临时写入明文 -Fd 目录并打包加密，完成后立即清除。",
+  "backupOpts.restoreJobs": "并行恢复并发度（restoreJobs）",
+  "backupOpts.restoreJobsHint":
+    "用于自动恢复验证与离线恢复脚本（TimescaleDB 恢复自动回落为 1）。",
+  "backupOpts.save": "保存选项",
+  "backupOpts.saving": "正在保存…",
+  "backupOpts.toast.saved": "已保存 “{name}” 的备份选项。",
+  "backups.globals": "全局对象",
+  "backups.badge.parallelDir": "-Fd ×{n}",
+  "verifyReport.status.dataExcluded": "已排除数据",
+  "verifyReport.excludedDataTables": "已排除表数据：{tables}",
 };

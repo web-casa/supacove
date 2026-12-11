@@ -60,6 +60,21 @@ var (
 	pgClientMajorRe         = regexp.MustCompile(`pg_restore \(PostgreSQL\) (\d+)`)
 )
 
+// ValidateExternalWritableSessionAttrs refuses read-only/standby/prefer-standby
+// session attributes on external verification targets because verification must
+// run CREATE DATABASE and pg_restore (Pi Review P1-13).
+func ValidateExternalWritableSessionAttrs(ci *pgclient.ConnInfo) error {
+	if ci == nil {
+		return nil
+	}
+	switch ci.TargetSessionAttrs {
+	case "", "any", "read-write", "primary":
+		return nil
+	default:
+		return fmt.Errorf("external verification target must be writable; target_session_attrs=%q is not allowed (use any, read-write, or primary)", ci.TargetSessionAttrs)
+	}
+}
+
 // ProbeExternalTarget connects to an external verification PostgreSQL instance
 // (via netguard + optional SB_PG_SSLROOTCERT), verifies PG >= 13 and CREATEDB
 // privileges, and collects available extensions with their trusted flags and
@@ -68,11 +83,14 @@ func ProbeExternalTarget(ctx context.Context, ci *pgclient.ConnInfo) (*ExternalP
 	return probeExternalTargetPinned(ctx, ci, nil)
 }
 
-func probeExternalTargetPinned(ctx context.Context, ci *pgclient.ConnInfo, pinnedIPs []string) (*ExternalProbeResult, error) {
+func probeExternalTargetPinned(ctx context.Context, ci *pgclient.ConnInfo, pinnedByHost map[string][]string) (*ExternalProbeResult, error) {
+	if err := ValidateExternalWritableSessionAttrs(ci); err != nil {
+		return nil, err
+	}
 	pCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	conn, err := pgclient.ConnectPinned(pCtx, ci, pinnedIPs)
+	conn, err := pgclient.ConnectPinnedByHost(pCtx, ci, pinnedByHost)
 	if err != nil {
 		return nil, err
 	}
@@ -143,51 +161,82 @@ func probeExternalTargetPinned(ctx context.Context, ci *pgclient.ConnInfo, pinne
 }
 
 // CheckSameHostConflict refuses pointing an external verifier at the same
-// (host, port) or resolved IP:port as ANY active managed database unless the
-// target explicitly opted into allowSameHost (Pi Review P1-5).
+// (host, port) or resolved IP:port as ANY endpoint of ANY active managed
+// database (full Cartesian check across HA multi-host lists; Pi Review P1-5, P1-13).
 func CheckSameHostConflict(ctx context.Context, target *pgclient.ConnInfo, managed []*pgclient.ConnInfo, resolveFn func(context.Context, string) ([]net.IP, error)) error {
 	if target == nil || len(managed) == 0 {
 		return nil
 	}
-	tIPs, tErr := resolveIPSet(ctx, target.Host, resolveFn)
-	if tErr != nil {
-		return fmt.Errorf("cannot verify external target %s:%s is distinct from managed databases (DNS resolution failed): %w", target.Host, effectivePort(target.Port), tErr)
+	tEps := target.AllHosts()
+	pinnedByHost := make(map[string][]string, len(tEps))
+	for _, ep := range tEps {
+		key := strings.ToLower(strings.TrimSpace(ep.Host))
+		if _, done := pinnedByHost[key]; done {
+			continue
+		}
+		ips, err := resolveIPSlice(ctx, ep.Host, resolveFn)
+		if err != nil {
+			return fmt.Errorf("cannot verify external target %s:%s is distinct from managed databases (DNS resolution failed): %w", ep.Host, effectivePort(ep.Port), err)
+		}
+		pinnedByHost[key] = ips
 	}
-	return checkSameHostConflictWithIPs(ctx, target, tIPs, managed, resolveFn)
+	return checkSameHostConflictByHost(ctx, target, pinnedByHost, managed, resolveFn)
 }
 
-func checkSameHostConflictWithIPs(ctx context.Context, target *pgclient.ConnInfo, tIPs map[string]struct{}, managed []*pgclient.ConnInfo, resolveFn func(context.Context, string) ([]net.IP, error)) error {
+func checkSameHostConflictByHost(ctx context.Context, target *pgclient.ConnInfo, pinnedByHost map[string][]string, managed []*pgclient.ConnInfo, resolveFn func(context.Context, string) ([]net.IP, error)) error {
 	if target == nil || len(managed) == 0 {
 		return nil
 	}
-	tPort := effectivePort(target.Port)
-	tHost := strings.ToLower(strings.TrimSpace(target.Host))
-
+	tEps := target.AllHosts()
+	managedIPCache := make(map[string]map[string]struct{})
 	for _, m := range managed {
 		if m == nil {
 			continue
 		}
-		mPort := effectivePort(m.Port)
-		if mPort != tPort {
-			continue
-		}
-		mHost := strings.ToLower(strings.TrimSpace(m.Host))
-		if mHost == tHost {
-			return fmt.Errorf("external verification target %s:%s matches a managed database host; use a dedicated server or explicitly enable allowSameHost", target.Host, tPort)
-		}
-		if len(tIPs) > 0 {
-			mIPs, mErr := resolveIPSet(ctx, m.Host, resolveFn)
-			if mErr != nil {
-				return fmt.Errorf("cannot confirm external target %s:%s is distinct from managed host %s (DNS resolution failed): %w", target.Host, tPort, m.Host, mErr)
-			}
-			for ip := range tIPs {
-				if _, overlap := mIPs[ip]; overlap {
-					return fmt.Errorf("external verification target %s:%s resolves to the same IP (%s) as a managed database; use a dedicated server or explicitly enable allowSameHost", target.Host, tPort, ip)
+		for _, mEp := range m.AllHosts() {
+			mPort := effectivePort(mEp.Port)
+			mHost := strings.ToLower(strings.TrimSpace(mEp.Host))
+			for _, tEp := range tEps {
+				tPort := effectivePort(tEp.Port)
+				if mPort != tPort {
+					continue
+				}
+				tHost := strings.ToLower(strings.TrimSpace(tEp.Host))
+				if mHost == tHost {
+					return fmt.Errorf("external verification target %s:%s matches a managed database host; use a dedicated server or explicitly enable allowSameHost", tEp.Host, tPort)
+				}
+				tIPs := pinnedByHost[tHost]
+				if len(tIPs) > 0 {
+					mIPs, cached := managedIPCache[mHost]
+					if !cached {
+						var mErr error
+						mIPs, mErr = resolveIPSet(ctx, mEp.Host, resolveFn)
+						if mErr != nil {
+							return fmt.Errorf("cannot confirm external target %s:%s is distinct from managed host %s (DNS resolution failed): %w", tEp.Host, tPort, mEp.Host, mErr)
+						}
+						managedIPCache[mHost] = mIPs
+					}
+					for _, ip := range tIPs {
+						if _, overlap := mIPs[ip]; overlap {
+							return fmt.Errorf("external verification target %s:%s resolves to the same IP (%s) as a managed database; use a dedicated server or explicitly enable allowSameHost", tEp.Host, tPort, ip)
+						}
+					}
 				}
 			}
 		}
 	}
 	return nil
+}
+
+func resolveIPSlice(ctx context.Context, host string, resolveFn func(context.Context, string) ([]net.IP, error)) ([]string, error) {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return nil, fmt.Errorf("empty host")
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return []string{addr.Unmap().String()}, nil
+	}
+	return pgclient.ResolvePinned(ctx, host, resolveFn)
 }
 
 func effectivePort(p string) string {
@@ -470,25 +519,31 @@ func (v *Verifier) verifyExternalWithPlaintext(
 		return fail(StatusFailed, "external:unknown ("+targetLabel+")", "external verification target connection is nil")
 	}
 
-	// 1) Resolve target DNS ONCE and pin the exact validated IPs across
-	// anti-self-target conflict check, live probe, maintenance connection,
-	// and every libpq subprocess (eliminates DNS TOCTOU; Codex Review P1-2).
-	pinnedIPs, err := pgclient.ResolvePinned(ctx, target.Conn.Host, target.ResolveHost)
-	if err != nil {
-		return fail(StatusFailed, "external:unreachable ("+targetLabel+")", "external target DNS/netguard check: %v", err)
+	// 1) Resolve every host in target.Conn.AllHosts() ONCE and pin the exact
+	// validated IPs per host across anti-self-target conflict check, live probe,
+	// maintenance connection, and every libpq subprocess (Codex P1-2, Pi P1-2/P1-13).
+	if err := ValidateExternalWritableSessionAttrs(target.Conn); err != nil {
+		return fail(StatusUnsupported, "external:blocked ("+targetLabel+")", "%v", err)
+	}
+	tEps := target.Conn.AllHosts()
+	pinnedByHost := make(map[string][]string, len(tEps))
+	perHostIPs := make([][]string, len(tEps))
+	for i, ep := range tEps {
+		ips, rerr := resolveIPSlice(ctx, ep.Host, target.ResolveHost)
+		if rerr != nil {
+			return fail(StatusFailed, "external:unreachable ("+targetLabel+")", "external target DNS/netguard check (%s): %v", ep.Host, rerr)
+		}
+		pinnedByHost[strings.ToLower(strings.TrimSpace(ep.Host))] = ips
+		perHostIPs[i] = ips
 	}
 	if !target.AllowSameHost {
-		ipSet := make(map[string]struct{}, len(pinnedIPs))
-		for _, ip := range pinnedIPs {
-			ipSet[ip] = struct{}{}
-		}
-		if err := checkSameHostConflictWithIPs(ctx, target.Conn, ipSet, input.ManagedConns, target.ResolveHost); err != nil {
+		if err := checkSameHostConflictByHost(ctx, target.Conn, pinnedByHost, input.ManagedConns, target.ResolveHost); err != nil {
 			return fail(StatusUnsupported, "external:blocked ("+targetLabel+")", "%v", err)
 		}
 	}
 
 	// 2) Live probe right before verification over the exact pinned IPs (Pi P2-2, Codex P1-2).
-	probe, err := probeExternalTargetPinned(ctx, target.Conn, pinnedIPs)
+	probe, err := probeExternalTargetPinned(ctx, target.Conn, pinnedByHost)
 	if err != nil {
 		return fail(StatusFailed, "external:unreachable ("+targetLabel+")", "external verifier probe: %v", err)
 	}
@@ -575,12 +630,15 @@ func (v *Verifier) verifyExternalWithPlaintext(
 		return fail(StatusFailed, profile, "create external passfile dir: %v", err)
 	}
 	passFile := filepath.Join(passDir, "pgpass")
-	passLine := fmt.Sprintf("%s:%s:*:%s:%s\n",
-		libpqPassField(target.Conn.Host),
-		libpqPassField(effectivePort(target.Conn.Port)),
-		libpqPassField(target.Conn.User),
-		libpqPassField(target.Conn.Password))
-	if err := os.WriteFile(passFile, []byte(passLine), 0o600); err != nil {
+	var passLines strings.Builder
+	for _, ep := range tEps {
+		fmt.Fprintf(&passLines, "%s:%s:*:%s:%s\n",
+			libpqPassField(ep.Host),
+			libpqPassField(effectivePort(ep.Port)),
+			libpqPassField(target.Conn.User),
+			libpqPassField(target.Conn.Password))
+	}
+	if err := os.WriteFile(passFile, []byte(passLines.String()), 0o600); err != nil {
 		_ = os.RemoveAll(passDir)
 		return fail(StatusFailed, profile, "write external passfile: %v", err)
 	}
@@ -599,8 +657,8 @@ func (v *Verifier) verifyExternalWithPlaintext(
 	ephemeralOwner := fmt.Sprintf("sbv_%s_%d_%s_o", instID, input.JobID, randHex)
 	ephemeralReader := fmt.Sprintf("sbv_%s_%d_%s_r", instID, input.JobID, randHex)
 
-	// Connect to maintenance DB over the exact same pinned IPs (Codex P1-2).
-	maintConn, err := pgclient.ConnectPinned(ctx, target.Conn, pinnedIPs)
+	// Connect to maintenance DB over the exact same pinned IPs (Codex P1-2, Pi P1-2).
+	maintConn, err := pgclient.ConnectPinnedByHost(ctx, target.Conn, pinnedByHost)
 	if err != nil {
 		_ = os.RemoveAll(passDir)
 		return fail(StatusFailed, profile, "external maintenance connect: %v", err)
@@ -647,7 +705,7 @@ func (v *Verifier) verifyExternalWithPlaintext(
 	// Build pinned libpq DSN targeting the new temporary database.
 	tempCI := *target.Conn
 	tempCI.DBName = tempDB
-	tempDSN := tempCI.DSNWithHostaddr(pinnedIPs)
+	tempDSN := tempCI.DSNWithHostaddrs(perHostIPs)
 
 	// 8) TimescaleDB pre-restore hook + guaranteed defer post-restore hook (Pi P1-6).
 	timescaleRan := false
@@ -675,11 +733,19 @@ func (v *Verifier) verifyExternalWithPlaintext(
 		}()
 	}
 
-	// 9) Run pg_restore --exit-on-error --no-owner --no-acl --no-tablespaces (single-threaded),
+	// 9) Run pg_restore --exit-on-error --no-owner --no-acl --no-tablespaces,
 	// stripping EVENT TRIGGER / SHELL entries (Pi P0-1) and Supabase system ACLs.
+	// TimescaleDB restores are always forced to single-threaded (--jobs=1).
 	skippedTOC := 0
 	skippedUnsafeTOC := 0
 	restoreArgs := []string{"--dbname=" + tempDSN, "--no-password", "--exit-on-error", "--no-owner", "--no-acl", "--no-tablespaces"}
+	if st, serr := os.Stat(plainPath); (serr == nil && st.IsDir()) || input.ArchiveFormat == "directory_tar" {
+		restoreArgs = append(restoreArgs, "--format=directory")
+	}
+	if input.RestoreJobs > 1 && !hasTimescale {
+		jobs := min(input.RestoreJobs, 8)
+		restoreArgs = append(restoreArgs, "--jobs="+strconv.Itoa(jobs))
+	}
 	if parsedTOC != nil && parsedTOC.Parsed {
 		filtered, skippedSupa, skippedUnsafe := FilterRestoreTOC(parsedTOC, tocRaw, input.Platform == "supabase")
 		skippedTOC = skippedSupa

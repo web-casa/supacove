@@ -79,6 +79,7 @@ export function VerifyReportDrawer({ id, taskId }: Props) {
   const warnings = r.warnings ?? [];
   const preloaded = r.preloadedLibraries ?? [];
   const checksSkipped = r.checksSkipped ?? [];
+  const excludedDataTables = r.excludedDataTables ?? [];
   const totalPhysicalTables =
     rows.exactCountedTables + rows.statCountedTables || o.tablesRestored;
 
@@ -87,7 +88,8 @@ export function VerifyReportDrawer({ id, taskId }: Props) {
       {(r.verifierMode ||
         preloaded.length > 0 ||
         r.timescaledbHooks ||
-        checksSkipped.length > 0) && (
+        checksSkipped.length > 0 ||
+        excludedDataTables.length > 0) && (
         <div className="verify-report-meta">
           {r.verifierMode && (
             <Badge tone={r.verifierMode === "external" ? "info" : "neutral"}>
@@ -108,6 +110,13 @@ export function VerifyReportDrawer({ id, taskId }: Props) {
             <span className="chip">
               {t("verifyReport.checksSkipped", {
                 items: checksSkipped.join(", "),
+              })}
+            </span>
+          )}
+          {excludedDataTables.length > 0 && (
+            <span className="chip mono">
+              {t("verifyReport.excludedDataTables", {
+                tables: excludedDataTables.join(", "),
               })}
             </span>
           )}
@@ -349,6 +358,10 @@ export function VerifyReportDrawer({ id, taskId }: Props) {
                       {tb.status === "empty_violation" ? (
                         <Badge tone="danger">
                           {t("verifyReport.status.emptyViolation")}
+                        </Badge>
+                      ) : tb.status === "data_excluded" ? (
+                        <Badge tone="neutral">
+                          {t("verifyReport.status.dataExcluded")}
                         </Badge>
                       ) : (
                         <Badge tone="ok">{t("verifyReport.status.passed")}</Badge>

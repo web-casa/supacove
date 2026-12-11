@@ -97,7 +97,7 @@ type Config struct {
 var (
 	bucketRe     = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
 	prefixRe     = regexp.MustCompile(`^[A-Za-z0-9/_.\-]*$`)
-	managedKeyRe = regexp.MustCompile(`^(backups/[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.(dump\.age|manifest\.json)|diagnostic/[0-9a-f]{16}/canary\.txt)$`)
+	managedKeyRe = regexp.MustCompile(`^(backups/[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.(dump\.age|dir\.tar\.age|globals\.sql\.age|manifest\.json)|diagnostic/[0-9a-f]{16}/canary\.txt)$`)
 )
 
 func validateEndpoint(raw string) (string, error) {
@@ -537,9 +537,31 @@ func NewBackend(ctx context.Context, cfg Config, logger *slog.Logger) (Backend, 
 	}
 }
 
-// BackupKey is the ciphertext object key for a job.
+// ArchiveFormat constants identify the ciphertext payload layout stored on disk
+// and in remote destinations.
+const (
+	ArchiveFormatCustom       = "custom"
+	ArchiveFormatDirectoryTar = "directory_tar"
+)
+
+// BackupKey is the default custom-format ciphertext object key for a job.
 func (c Config) BackupKey(backupUUID string) string {
+	return c.BackupKeyForFormat(backupUUID, ArchiveFormatCustom)
+}
+
+// BackupKeyForFormat returns the ciphertext object key matching archiveFormat
+// ("custom" -> .dump.age, "directory_tar" -> .dir.tar.age).
+func (c Config) BackupKeyForFormat(backupUUID, archiveFormat string) string {
+	if archiveFormat == ArchiveFormatDirectoryTar {
+		return fmt.Sprintf("%sbackups/%s.dir.tar.age", c.Prefix, backupUUID)
+	}
 	return fmt.Sprintf("%sbackups/%s.dump.age", c.Prefix, backupUUID)
+}
+
+// GlobalsKey is the optional companion cluster globals ciphertext object key
+// (pg_dumpall --globals-only encrypted with age).
+func (c Config) GlobalsKey(backupUUID string) string {
+	return fmt.Sprintf("%sbackups/%s.globals.sql.age", c.Prefix, backupUUID)
 }
 
 // ManifestKey is the manifest object key for a job (the REMOTE COMMIT MARK,

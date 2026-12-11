@@ -142,3 +142,19 @@ recipient 指纹；桶内对象键使用的备份 UUID 记录在实例元数据�
 - 场景 4（升级失败/迁移中断）→ pre-migrate 快照回滚、隔离旧 WAL/SHM、
   启动旧版本二进制。
 
+## 并行目录归档（`.dir.tar.age`）与伴生全局对象恢复
+
+- **并行目录归档**：`restore.sh` 针对 `.dir.tar.age` 自动检查 `tar` 命令，先以严格正则白名单校验归档条目（仅允许 `toc.dat`、`<id>.dat(.gz|.lz4|.zst)?`、`blob_<oid>.dat(.gz|.lz4|.zst)?`、`blobs(_<id>)?.toc`，拒绝路径穿越与符号链接），解包至受保护临时目录后调用 `pg_restore --format=directory`。可通过 `SUPACOVE_WORKDIR=/data/tmp` 指定解包目录，通过 `SUPACOVE_RESTORE_JOBS=4` 调整并行恢复线程数。
+- **可选应用伴生全局对象**：默认不触碰目标集群角色/表空间；如需在全新空集群恢复角色，显式传入第 3 参数并开启开关：
+
+```sh
+PGPASSWORD='<target-password>' \
+AGE_IDENTITY_FILE=/path/to/age.key \
+SUPACOVE_APPLY_GLOBALS=1 \
+  sh restore-job42.sh 'postgresql://postgres@target:5432/app?sslmode=require' \
+    backup-job42.dir.tar.age backup-job42.globals.sql.age
+```
+
+脚本会先校验 `GLOBALS_SHA256`、检测目标集群是否已有非系统角色（已有时默认拒绝，需显式 `SUPACOVE_GLOBALS_FORCE=1`），并默认跳过 `CREATE TABLESPACE` 语句以防目标机目录不存在（如需应用表空间，追加 `SUPACOVE_APPLY_TABLESPACES=1`）。
+
+

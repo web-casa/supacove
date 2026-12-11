@@ -4,7 +4,15 @@ All notable changes to SupaCove (formerly supabackup).
 
 ## [Unreleased]
 
+## [0.5.1] — 2026-12-11
+
 ### Added
+- **PostgreSQL HA URIs, `channel_binding`, `target_session_attrs`, schema/table-data filters, companion globals & parallel `-Fd` dump/restore (`v0.5.1`)**:
+  - Added native `channel_binding` (`prefer|require|disable`), `target_session_attrs` (`any|read-write|read-only|primary|standby|prefer-standby`), and multi-host HA URI support (up to 8 hosts including bracketed IPv6, up to 2,048 bytes) across `pgclient`, `dumper`, `verifier/external`, and frontend `connection.ts`, with per-host `netguard` SSRF pinning (`ConnectPinnedByHost`), 1:1 `DSNWithHostaddrs`, full Cartesian `CheckSameHostConflict`, and writable-session enforcement on external verify targets.
+  - Added per-database backup options (`0020_pg_dump_options.sql`, `GET/PUT /api/databases/{id}/backup-options`, `BackupOptionsForm.tsx`) for `includeSchemas`, `excludeSchemas`, `excludeTableData`, `includeGlobals`, `dumpJobs` (`1..8`), and `restoreJobs` (`1..8`).
+  - Enforced fail-closed pre-dump assertions on schema/table-data filters (existence checks, partitioned parent `relkind='p'` rejection, cross-schema extension dependency detection, zero-hit guard, explicit `--blobs` when schema-filtered) and added `data_excluded` status to deep restore verification.
+  - Added optional companion `pg_dumpall --globals-only` encrypted export (`<uuid>.globals.sql.age`) with superuser probing (`--no-role-passwords` fallback), unified managed key namespace across S3/SFTP/WebDAV, full Upload/Resume/Reconcile/Prune lifecycle alignment, `GET /api/tasks/{id}/globals`, and hardened `SUPACOVE_APPLY_GLOBALS=1` support in `restore.sh`.
+  - Added parallel `pg_dump --format=directory --jobs=N` (`dumpJobs >= 2`) using an isolated sibling `dumpwork/` (`0700`) streamed directly into a deterministic tar + `age` single ciphertext (`.dir.tar.age`), zero-trust streaming tar allowlist extraction in `verifier/archive.go`, parallel `pg_restore --jobs=M` (automatically forced to `1` for TimescaleDB), and `directory_tar` support in `restore.sh` (`SUPACOVE_WORKDIR`, `SUPACOVE_RESTORE_JOBS`).
 - **Deep table, row & object-level restore verification**:
   - Added strict archive TOC parsing (`pg_restore --list`) with exact restored catalog cross-checks for non-system, non-extension tables (including partitioned parents), views, materialized views, sequences, foreign tables, indexes (failing on invalid/unready indexes), non-internal triggers, routines, extensions, and large objects.
   - Added catalog-only source per-table baselines (`reltuples` + real-time `pg_stat_all_tables.n_live_tup`, capped at 5,000 tables) and `pg_shdepend`-backed role dependency collection covering schema/routine/sequence/default-ACL grantees, plus `manifest_sha256` integrity verification before restore checks.

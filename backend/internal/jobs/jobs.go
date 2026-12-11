@@ -191,7 +191,7 @@ func (r *Runner) RecoverInterrupted(ctx context.Context) (int64, error) {
 	if rerr != nil {
 		return n, rerr
 	}
-	artRe := regexp.MustCompile(`^backup-job(\d+)\.dump\.age$`)
+	artRe := regexp.MustCompile(`^backup-job(\d+)\.(dump\.age|dir\.tar\.age|globals\.sql\.age)$`)
 	for _, e := range entries {
 		m := artRe.FindStringSubmatch(e.Name())
 		if m == nil {
@@ -199,10 +199,11 @@ func (r *Runner) RecoverInterrupted(ctx context.Context) (int64, error) {
 		}
 		var jobID int64
 		fmt.Sscanf(m[1], "%d", &jobID)
-		var path, state string
+		ext := m[2]
+		var path, state, gpath string
 		qerr := r.authDB.QueryRowContext(ctx,
-			`SELECT artifact_path, artifact_state FROM jobs WHERE id = ?`, jobID).
-			Scan(&path, &state)
+			`SELECT artifact_path, artifact_state, COALESCE(globals_path,'') FROM jobs WHERE id = ?`, jobID).
+			Scan(&path, &state, &gpath)
 		if errors.Is(qerr, sql.ErrNoRows) {
 			r.log.Error("orphaned staging artifact with no job record", "file", e.Name())
 			continue
@@ -210,17 +211,34 @@ func (r *Runner) RecoverInterrupted(ctx context.Context) (int64, error) {
 		if qerr != nil {
 			return n, qerr
 		}
+		if ext == "globals.sql.age" {
+			if gpath == "" {
+				if _, uerr := r.authDB.ExecContext(ctx,
+					`UPDATE jobs SET globals_path = ? WHERE id = ?`,
+					filepath.Join(r.stagingDir, e.Name()), jobID); uerr != nil {
+					r.log.Error("globals reference restore failed", "job", jobID, "err", uerr)
+				} else {
+					r.log.Warn("recovered unreferenced companion globals", "job", jobID, "file", e.Name())
+				}
+			}
+			continue
+		}
 		if path == "" {
 			// Job lost its reference but the ciphertext survived: restore the
-			// reference so the artifact is traceable and NOT deleted.
+			// reference (and archive_format for directory_tar) so the artifact
+			// is traceable and NOT deleted (Pi-2 P1-1).
+			arcFmt := "custom"
+			if ext == "dir.tar.age" {
+				arcFmt = "directory_tar"
+			}
 			if _, uerr := r.authDB.ExecContext(ctx, `
-				UPDATE jobs SET artifact_path = ?, artifact_state = 'committed',
+				UPDATE jobs SET artifact_path = ?, archive_format = ?, artifact_state = 'committed',
 				  error_message = COALESCE(NULLIF(error_message,''),'') ||
 				    ' [recovery: unreferenced ciphertext restored to this job]'
-				WHERE id = ?`, filepath.Join(r.stagingDir, e.Name()), jobID); uerr != nil {
+				WHERE id = ?`, filepath.Join(r.stagingDir, e.Name()), arcFmt, jobID); uerr != nil {
 				r.log.Error("artifact reference restore failed", "job", jobID, "err", uerr)
 			} else {
-				r.log.Warn("recovered unreferenced ciphertext", "job", jobID, "file", e.Name())
+				r.log.Warn("recovered unreferenced ciphertext", "job", jobID, "file", e.Name(), "format", arcFmt)
 			}
 		}
 		_ = state
@@ -330,7 +348,8 @@ func (r *Runner) EnqueueTx(ctx context.Context, dbh dbExec, databaseID int64) (i
 func (r *Runner) ResumeRemotePhase(ctx context.Context) {
 	rows, err := r.authDB.QueryContext(ctx, `
 		SELECT id, database_id, artifact_path, artifact_sha256, artifact_size, manifest_path, destination_id,
-		       COALESCE(started_at, 0)
+		       COALESCE(started_at, 0), COALESCE(archive_format, 'custom'),
+		       COALESCE(globals_path, ''), COALESCE(globals_sha256, ''), COALESCE(globals_size, 0)
 		FROM jobs
 		WHERE status = 'interrupted' AND artifact_state IN ('committed','committed_no_manifest')
 		  AND remote_state IN ('uploading','committed')`)
@@ -342,7 +361,8 @@ func (r *Runner) ResumeRemotePhase(ctx context.Context) {
 	for rows.Next() {
 		var j interruptedRemoteJob
 		var d sql.NullInt64
-		if err := rows.Scan(&j.id, &j.dbID, &j.artifactPath, &j.sha256, &j.size, &j.manifestPath, &d, &j.startedAt); err != nil {
+		if err := rows.Scan(&j.id, &j.dbID, &j.artifactPath, &j.sha256, &j.size, &j.manifestPath, &d,
+			&j.startedAt, &j.archiveFormat, &j.globalsPath, &j.globalsSHA256, &j.globalsSize); err != nil {
 			rows.Close() //nolint:sqlclosecheck // rows are fully consumed and closed BEFORE the write loop (round-2 P2-02): holding a read cursor across writes is the hazard this rule misses
 			r.log.Error("resume scan", "err", err)
 			return
@@ -367,14 +387,18 @@ func (r *Runner) ResumeRemotePhase(ctx context.Context) {
 }
 
 type interruptedRemoteJob struct {
-	id           int64
-	dbID         int64
-	artifactPath string
-	sha256       string
-	size         int64
-	manifestPath string
-	destID       sql.NullInt64
-	startedAt    int64
+	id            int64
+	dbID          int64
+	artifactPath  string
+	archiveFormat string
+	sha256        string
+	size          int64
+	globalsPath   string
+	globalsSHA256 string
+	globalsSize   int64
+	manifestPath  string
+	destID        sql.NullInt64
+	startedAt     int64
 }
 
 func (r *Runner) resumeOneRemote(ctx context.Context, j interruptedRemoteJob) (shutdown bool) {
@@ -408,9 +432,13 @@ func (r *Runner) resumeOneRemote(ctx context.Context, j interruptedRemoteJob) (s
 		return false
 	}
 	upload := &uploadedArtifact{
+		archiveFormat: j.archiveFormat,
 		artifactPath:  j.artifactPath,
 		artifactSize:  j.size,
 		sha256Hex:     j.sha256,
+		globalsPath:   j.globalsPath,
+		globalsSHA256: j.globalsSHA256,
+		globalsSize:   j.globalsSize,
 		manifestPath:  j.manifestPath,
 		manifestBytes: mb,
 	}
@@ -450,7 +478,7 @@ func (r *Runner) resumeOneRemote(ctx context.Context, j interruptedRemoteJob) (s
 	if _, registered, _, connEnc, lerr := r.loadDatabase(ctx, j.dbID); lerr == nil {
 		if plainPlain, derr := crypto.Decrypt(r.key, connEnc); derr == nil {
 			if ci, perr := pgclient.ParseURI(string(plainPlain)); perr == nil {
-				detected = platformpkg.Resolve(ci.Host, registered)
+				detected = resolvePlatform(ci, registered)
 			}
 		}
 	}
@@ -882,9 +910,12 @@ func (r *Runner) runJob(ctx context.Context, jobID, dbID int64) {
 	// the registration (a self-hosted Supabase has an arbitrary hostname).
 	// It drives the recovery kit and is persisted on the job so API
 	// consumers see the same classification the kit used.
-	detectedPlatform := platformpkg.Resolve(ci.Host, platform)
-	if hint := platformpkg.PoolingHint(ci.Host, ci.Port); !hint.Empty() {
-		r.log.Warn("pooling hint", "job", jobID, "database", name, "hint", hint.En)
+	detectedPlatform := resolvePlatform(ci, platform)
+	for _, hp := range ci.AllHosts() {
+		if hint := platformpkg.PoolingHint(hp.Host, hp.Port); !hint.Empty() {
+			r.log.Warn("pooling hint", "job", jobID, "database", name, "host", hp.Host, "hint", hint.En)
+			break
+		}
 	}
 
 	// Resolve the destination EARLY (before the dump): the snapshot is used
@@ -916,6 +947,17 @@ func (r *Runner) runJob(ctx context.Context, jobID, dbID int64) {
 		return
 	}
 
+	// Load per-database backup options (schema/table-data filters, companion
+	// globals export, parallel dump/restore jobs).
+	backupOpts, optErr := GetDatabaseBackupOptions(r.authDB, dbID)
+	if optErr != nil {
+		if r.settleCtxGone(ctx, jobID) {
+			return
+		}
+		r.fail(jobID, ClassUnknown, redact("load backup options: "+optErr.Error()))
+		return
+	}
+
 	// 1) Connection test + version (pgx — same semantics as pg_dump).
 	test, err := pgclient.Test(ctx, ci)
 	if err != nil {
@@ -926,8 +968,12 @@ func (r *Runner) runJob(ctx context.Context, jobID, dbID int64) {
 		return
 	}
 
-	// 2) Dependency collection (protocol E manifest payload).
-	deps, err := pgclient.CollectDependencies(ctx, ci)
+	// 2) Dependency collection & fail-closed filter assertions (protocol E).
+	deps, err := pgclient.CollectDependenciesWithFilter(ctx, ci, pgclient.FilterOptions{
+		IncludeSchemas:   backupOpts.IncludeSchemas,
+		ExcludeSchemas:   backupOpts.ExcludeSchemas,
+		ExcludeTableData: backupOpts.ExcludeTableData,
+	})
 	if err != nil {
 		if r.settleCtxGone(ctx, jobID) {
 			return
@@ -942,12 +988,18 @@ func (r *Runner) runJob(ctx context.Context, jobID, dbID int64) {
 	// no /fail heartbeat. An expired job budget is a real failure, classified
 	// by settleCtxGone.)
 	dumpStart := time.Now().UTC()
-	result, err := r.cfg.Run(ctx, jobID, dumper.Target{
+	dumpTarget := dumper.Target{
 		Conn:                      ci,
 		ServerMajor:               test.ServerMajor,
 		Recipient:                 recipient,
 		StandardConformingStrings: deps.StandardConformingStrings,
-	})
+		IncludeSchemas:            backupOpts.IncludeSchemas,
+		ExcludeSchemas:            backupOpts.ExcludeSchemas,
+		ExcludeTableData:          backupOpts.ExcludeTableData,
+		DumpJobs:                  backupOpts.DumpJobs,
+		SourceDBBytes:             deps.SourceDBBytes,
+	}
+	result, err := r.cfg.Run(ctx, jobID, dumpTarget)
 	if err != nil {
 		if r.settleCtxGone(ctx, jobID) {
 			return
@@ -956,31 +1008,111 @@ func (r *Runner) runJob(ctx context.Context, jobID, dbID int64) {
 		return
 	}
 
-	// The ciphertext is COMMITTED (protocol A done). Persist its reference
-	// immediately, before anything else can fail (round-1 review P1-12):
-	// a later manifest/db failure leaves a traceable, restorable artifact.
+	archiveFormat := result.ArchiveFormat
+	if archiveFormat == "" {
+		archiveFormat = "custom"
+	}
+	effectiveDumpJobs := result.DumpJobs
+	if effectiveDumpJobs <= 0 {
+		effectiveDumpJobs = 1
+	}
+
+	// The primary ciphertext is COMMITTED (protocol A done). Persist its
+	// reference IMMEDIATELY before optional globals export or manifest write
+	// can fail, timeout, or be canceled (Codex P1-1 / Pi-2 P2-1 / round-1 P1-12).
 	manifestPath := result.ArtifactPath + ".manifest.json"
 	if _, err := r.authDB.Exec(`
 		UPDATE jobs SET artifact_path = ?, artifact_sha256 = ?, artifact_size = ?,
-		  artifact_state = 'committed'
-		WHERE id = ?`, result.ArtifactPath, result.SHA256, result.SizeBytes, jobID); err != nil {
+		  archive_format = ?, dump_jobs = ?, artifact_state = 'committed'
+		WHERE id = ?`,
+		result.ArtifactPath, result.SHA256, result.SizeBytes,
+		archiveFormat, effectiveDumpJobs, jobID); err != nil {
 		r.fail(jobID, ClassDisk, redact("artifact reference could not be persisted: "+err.Error()))
 		return
+	}
+
+	// 3b) Optional companion pg_dumpall --globals-only export (roles & tablespaces).
+	// Permission failures on restricted managed hosts record a warning in the
+	// manifest instead of failing the committed database backup.
+	var globalsRes *dumper.GlobalsResult
+	if backupOpts.IncludeGlobals {
+		gres, gerr := r.cfg.RunGlobals(ctx, jobID, dumpTarget, result.DumpBinPath)
+		if gerr != nil {
+			if r.settleCtxGone(ctx, jobID) {
+				return
+			}
+			r.log.Warn("companion globals export errored; continuing with primary backup",
+				"job", jobID, "err", redact(gerr.Error()))
+			globalsRes = &dumper.GlobalsResult{
+				Warning: "companion globals export failed (primary database backup unaffected): " + redact(gerr.Error()),
+			}
+		} else {
+			globalsRes = gres
+			if gres != nil && gres.Warning != "" {
+				r.log.Warn("companion globals export warning", "job", jobID, "warning", redact(gres.Warning))
+			}
+		}
+	}
+	var globalsPath, globalsSHA string
+	var globalsSize int64
+	if globalsRes != nil && globalsRes.ArtifactPath != "" {
+		globalsPath = globalsRes.ArtifactPath
+		globalsSHA = globalsRes.SHA256
+		globalsSize = globalsRes.SizeBytes
+		if _, err := r.authDB.Exec(`
+			UPDATE jobs SET globals_path = ?, globals_sha256 = ?, globals_size = ?
+			WHERE id = ?`, globalsPath, globalsSHA, globalsSize, jobID); err != nil {
+			r.log.Warn("companion globals reference could not be persisted; omitting globals from backup",
+				"job", jobID, "err", redact(err.Error()))
+			globalsPath, globalsSHA, globalsSize = "", "", 0
+			globalsRes.ArtifactPath = ""
+			globalsRes.Warning = "companion globals metadata could not be persisted (primary database backup unaffected)"
+		}
 	}
 
 	// 4) Manifest (protocol E) — self-describing restore payload. Fields are
 	// honest about what v1 does NOT verify (round-1 review P1-10).
 	now := time.Now().UTC()
+	var manifestHosts []manifest.HostPort
+	if allH := ci.AllHosts(); len(allH) > 1 {
+		manifestHosts = make([]manifest.HostPort, len(allH))
+		for i, hp := range allH {
+			manifestHosts[i] = manifest.HostPort{Host: hp.Host, Port: hp.Port}
+		}
+	}
+	backupMode := "full"
+	if backupOpts.HasSchemaFilters() || len(backupOpts.ExcludeTableData) > 0 {
+		backupMode = "filtered"
+	}
+	formatLabel := "pg_dump custom (-Fc)"
+	if archiveFormat == "directory_tar" {
+		formatLabel = fmt.Sprintf("pg_dump directory tar (-Fd -j %d)", effectiveDumpJobs)
+	}
+	selection := buildManifestSelection(backupOpts, deps.TableCount)
+	var manifestGlobals *manifest.GlobalsArchive
+	if globalsRes != nil {
+		manifestGlobals = &manifest.GlobalsArchive{
+			SHA256:                globalsRes.SHA256,
+			SizeBytes:             globalsRes.SizeBytes,
+			IncludesRolePasswords: globalsRes.IncludesRolePasswords,
+			Warning:               redact(globalsRes.Warning),
+		}
+		if globalsRes.ArtifactPath != "" {
+			manifestGlobals.FileName = filepath.Base(globalsRes.ArtifactPath)
+		}
+	}
 	m := &manifest.Manifest{
 		BackupID:      fmt.Sprintf("job-%d", jobID),
 		DumpStartedAt: dumpStart,
 		FinishedAt:    now,
 		Database:      manifest.Database{Name: name, Platform: platform, EnvTag: envTag},
-		Source: manifest.Source{Host: ci.Host, Port: ci.Port, DBName: ci.DBName, ServerVersion: test.ServerVersion,
+		Source: manifest.Source{Host: ci.Host, Port: ci.Port, Hosts: manifestHosts, DBName: ci.DBName, ServerVersion: test.ServerVersion,
 			PhysicalSizeBytes: deps.SourceDBBytes},
 		Backup: manifest.Backup{
-			Mode:              "full",
-			Format:            "pg_dump custom (-Fc)",
+			Mode:              backupMode,
+			Format:            formatLabel,
+			ArchiveFormat:     archiveFormat,
+			DumpJobs:          effectiveDumpJobs,
 			Compression:       result.Compression,
 			IncludeStatistics: result.IncludeStatistics,
 			MinRestoreMajor:   result.MinRestoreMajor,
@@ -990,7 +1122,8 @@ func (r *Runner) runJob(ctx context.Context, jobID, dbID int64) {
 				"restore with pg_restore >= %d into PostgreSQL >= %d; restoring into OLDER majors than the source/required target major is NOT guaranteed by PostgreSQL and has NOT been verified by this tool",
 				max(result.MinRestoreMajor, result.ClientMajor), max(result.MinTargetMajor, test.ServerMajor)),
 		},
-		Selection: manifest.Selection{Rule: "entire database (all user schemas); foreign-table DATA is NOT included (definitions only); large objects included"},
+		Selection: selection,
+		Globals:   manifestGlobals,
 		Dependencies: manifest.Deps{
 			Extensions:                toManifestExts(deps.Extensions),
 			Roles:                     deps.Roles,
@@ -1040,9 +1173,13 @@ func (r *Runner) runJob(ctx context.Context, jobID, dbID int64) {
 	// job with class storage_upload while keeping the local artifact and the
 	// upload intent (never re-dump).
 	upload := &uploadedArtifact{
+		archiveFormat: archiveFormat,
 		artifactPath:  result.ArtifactPath,
 		artifactSize:  result.SizeBytes,
 		sha256Hex:     result.SHA256,
+		globalsPath:   globalsPath,
+		globalsSHA256: globalsSHA,
+		globalsSize:   globalsSize,
 		manifestPath:  manifestPath,
 		manifestBytes: mb,
 	}
@@ -1115,10 +1252,14 @@ func (r *Runner) runJob(ctx context.Context, jobID, dbID int64) {
 	// Generation failure is logged, never fails the committed backup; the
 	// startup backfill regenerates missing kits.
 	kitPath := manifestPath + ".restore.sh"
-	kitScript := recovery.GenerateRestoreScriptWithTables(recovery.KitInput{
+	kitIn := recovery.KitInput{
 		BackupUUID:                fmt.Sprintf("job-%d", jobID),
 		Platform:                  detectedPlatform,
 		ArtifactFileName:          filepath.Base(result.ArtifactPath),
+		ArchiveFormat:             archiveFormat,
+		RestoreJobs:               backupOpts.RestoreJobs,
+		SelectionRule:             selection.Rule,
+		SourceHost:                ci.Host,
 		SHA256:                    result.SHA256,
 		KeyID:                     result.EncryptedTo,
 		Recipient:                 recipient,
@@ -1127,7 +1268,13 @@ func (r *Runner) runJob(ctx context.Context, jobID, dbID int64) {
 		Compression:               result.Compression,
 		StandardConformingStrings: deps.StandardConformingStrings,
 		ClientMajor:               result.ClientMajor,
-	}, deps.TableCount)
+	}
+	if manifestGlobals != nil && manifestGlobals.FileName != "" {
+		kitIn.GlobalsFileName = manifestGlobals.FileName
+		kitIn.GlobalsSHA256 = manifestGlobals.SHA256
+		kitIn.GlobalsIncludesPasswords = manifestGlobals.IncludesRolePasswords
+	}
+	kitScript := recovery.GenerateRestoreScriptWithTables(kitIn, deps.TableCount)
 	if kwerr := durableWriteFile(kitPath, []byte(kitScript)); kwerr != nil {
 		r.log.Error("recovery kit generation failed", "job", jobID, "err", kwerr)
 	} else if _, uerr := r.authDB.Exec(`
@@ -1386,5 +1533,47 @@ func toManifestTableStats(in []pgclient.TableStat) []manifest.TableStat {
 	return out
 }
 
-// manifestRefRe matches staging manifest files: backup-job<id>.dump.age.manifest.json
-var manifestRefRe = regexp.MustCompile(`^backup-job(\d+)\.dump\.age\.manifest\.json$`)
+func resolvePlatform(ci *pgclient.ConnInfo, registered string) platformpkg.Platform {
+	if ci != nil {
+		for _, hp := range ci.AllHosts() {
+			if p := platformpkg.Detect(hp.Host); p != platformpkg.Generic {
+				return p
+			}
+		}
+		return platformpkg.Resolve(ci.Host, registered)
+	}
+	return platformpkg.Resolve("", registered)
+}
+
+func buildManifestSelection(opts BackupOptions, tableCount int64) manifest.Selection {
+	sel := manifest.Selection{
+		Schemas:          opts.IncludeSchemas,
+		ExcludeSchemas:   opts.ExcludeSchemas,
+		ExcludeTableData: opts.ExcludeTableData,
+	}
+	var parts []string
+	switch {
+	case len(opts.IncludeSchemas) > 0:
+		parts = append(parts, "included schemas: "+strings.Join(opts.IncludeSchemas, ", "))
+	case len(opts.ExcludeSchemas) > 0:
+		parts = append(parts, "all user schemas except: "+strings.Join(opts.ExcludeSchemas, ", "))
+	default:
+		parts = append(parts, "entire database (all user schemas)")
+	}
+	if len(opts.IncludeSchemas) > 0 && len(opts.ExcludeSchemas) > 0 {
+		parts = append(parts, "excluded schemas: "+strings.Join(opts.ExcludeSchemas, ", "))
+	}
+	if len(opts.ExcludeTableData) > 0 {
+		parts = append(parts, "table data excluded (DDL kept): "+strings.Join(opts.ExcludeTableData, ", "))
+	}
+	if opts.HasSchemaFilters() || len(opts.ExcludeTableData) > 0 {
+		cnt := tableCount
+		sel.FilteredTableCount = &cnt
+	}
+	parts = append(parts, "foreign-table DATA is NOT included (definitions only); large objects included")
+	sel.Rule = strings.Join(parts, "; ")
+	return sel
+}
+
+// manifestRefRe matches staging manifest files: backup-job<id>.(dump.age|dir.tar.age).manifest.json
+var manifestRefRe = regexp.MustCompile(`^backup-job(\d+)\.(dump\.age|dir\.tar\.age)\.manifest\.json$`)

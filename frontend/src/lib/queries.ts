@@ -58,3 +58,9 @@ export const verifyConfigQuery = (databaseId: number) =>
     queryKey: ["verify-config", databaseId] as const,
     queryFn: ({ signal }) => api.getVerifyConfig(databaseId, { signal }),
   });
+
+export const backupOptionsQuery = (databaseId: number) =>
+  queryOptions({
+    queryKey: ["backup-options", databaseId] as const,
+    queryFn: ({ signal }) => api.getBackupOptions(databaseId, { signal }),
+  });

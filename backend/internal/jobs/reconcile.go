@@ -69,18 +69,18 @@ func (r *Runner) Reconcile(ctx context.Context, destID int64) (*ReconcileReport,
 	report.RemoteObjects = len(remote)
 
 	rows, err := r.authDB.QueryContext(ctx, `
-		SELECT id, remote_state, remote_object_key, remote_manifest_key
+		SELECT id, remote_state, remote_object_key, remote_manifest_key, COALESCE(remote_globals_key,'')
 		FROM jobs
 		WHERE destination_id = ? AND remote_state != ''`, destID)
 	if err != nil {
 		return nil, err
 	}
-	type ref struct{ state, objKey, manKey string }
+	type ref struct{ state, objKey, manKey, globalsKey string }
 	byJob := make(map[int64]ref)
 	for rows.Next() {
 		var id int64
 		var rf ref
-		if err := rows.Scan(&id, &rf.state, &rf.objKey, &rf.manKey); err != nil {
+		if err := rows.Scan(&id, &rf.state, &rf.objKey, &rf.manKey, &rf.globalsKey); err != nil {
 			rows.Close() //nolint:sqlclosecheck // rows are fully consumed and closed BEFORE the write loop (round-2 P2-02): holding a read cursor across writes is the hazard this rule misses
 			return nil, err
 		}
@@ -97,18 +97,20 @@ func (r *Runner) Reconcile(ctx context.Context, destID int64) (*ReconcileReport,
 		case "committed":
 			if rf.manKey == "" {
 				// Partial retention deletion cleared the manifest reference
-				// while the ciphertext delete was still pending retry: never
-				// treat this row as a healthy complete commit.
+				// while the ciphertext/globals delete was still pending retry:
+				// never treat this row as a healthy complete commit.
 				report.Missing = append(report.Missing,
 					fmt.Sprintf("job %d: missing remote_manifest_key (partial delete)", id))
-				if rf.objKey != "" && remote[rf.objKey] {
-					expected[rf.objKey] = true
-					report.Uncommitted = append(report.Uncommitted,
-						fmt.Sprintf("job %d: %s", id, rf.objKey))
+				for _, k := range []string{rf.objKey, rf.globalsKey} {
+					if k != "" && remote[k] {
+						expected[k] = true
+						report.Uncommitted = append(report.Uncommitted,
+							fmt.Sprintf("job %d: %s", id, k))
+					}
 				}
 				continue
 			}
-			for _, k := range []string{rf.objKey, rf.manKey} {
+			for _, k := range []string{rf.objKey, rf.globalsKey, rf.manKey} {
 				if k == "" {
 					continue
 				}
@@ -121,8 +123,12 @@ func (r *Runner) Reconcile(ctx context.Context, destID int64) (*ReconcileReport,
 				}
 			}
 		case "uploading":
-			for _, k := range []string{rf.objKey, rf.manKey} {
+			for _, k := range []string{rf.objKey, rf.globalsKey, rf.manKey} {
 				if k != "" && remote[k] {
+					// Mark in-flight upload objects as accounted for so they
+					// appear strictly in Uncommitted and never as Orphaned
+					// deletion candidates (Pi-2 P1-2).
+					expected[k] = true
 					report.Uncommitted = append(report.Uncommitted,
 						fmt.Sprintf("job %d: %s", id, k))
 				}

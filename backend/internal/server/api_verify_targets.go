@@ -88,6 +88,12 @@ func (a *apiService) CreateVerifyTarget(ctx context.Context, request api.CreateV
 			Message: pgclient.SanitizeMessage(err.Error()),
 		}, nil
 	}
+	if err := verifier.ValidateExternalWritableSessionAttrs(ci); err != nil {
+		return api.CreateVerifyTarget400JSONResponse{
+			Code:    "invalid_uri",
+			Message: pgclient.SanitizeMessage(err.Error()),
+		}, nil
+	}
 	allowSameHost := request.Body.AllowSameHost != nil && *request.Body.AllowSameHost
 	if !allowSameHost {
 		managed, merr := jobs.ListAllActiveDatabaseConns(a.srv.store.DB, a.srv.key)
@@ -156,6 +162,12 @@ func (a *apiService) TestVerifyTarget(ctx context.Context, request api.TestVerif
 		return api.TestVerifyTarget422JSONResponse{
 			Code:    "invalid_uri",
 			Message: pgclient.SanitizeMessage(perr.Error()),
+		}, nil
+	}
+	if err := verifier.ValidateExternalWritableSessionAttrs(ci); err != nil {
+		return api.TestVerifyTarget422JSONResponse{
+			Code:    "invalid_uri",
+			Message: pgclient.SanitizeMessage(err.Error()),
 		}, nil
 	}
 	if !vt.AllowSameHost {

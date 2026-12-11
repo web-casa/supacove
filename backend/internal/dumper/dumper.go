@@ -49,6 +49,7 @@ const waitAfterKill = 10 * time.Second
 // ciphertext one job may write (0 = only the filesystem free-space floor).
 type Config struct {
 	StagingDir     string
+	DumpWorkDir    string // sibling plaintext dir for pg_dump -Fd (default: <parent(StagingDir)>/dumpwork)
 	BinDirOverride string // test hook
 	QuotaBytes     int64  // staging hard budget for one job's ciphertext
 	FreeFloor      int64  // minimum free filesystem bytes before starting
@@ -68,11 +69,19 @@ type Target struct {
 	ServerMajor               int
 	Recipient                 string // age recipient (protocol B); required
 	StandardConformingStrings string // optional: "on" or "off" from SHOW standard_conforming_strings
+	IncludeSchemas            []string
+	ExcludeSchemas            []string
+	ExcludeTableData          []string
+	DumpJobs                  int   // 1 (default -Fc streaming) or 2..8 (-Fd parallel -> .dir.tar.age)
+	SourceDBBytes             int64 // optional source pg_database_size for -Fd disk precheck
 }
 
 // Result describes a committed artifact.
 type Result struct {
 	ArtifactPath      string
+	ArchiveFormat     string // "custom" | "directory_tar"
+	DumpJobs          int    // effective dump concurrency (1..8)
+	DumpBinPath       string // resolved pg_dump executable path (reused to find sibling pg_dumpall)
 	SHA256            string // SHA-256 of the full CIPHERTEXT (protocol C.1)
 	SizeBytes         int64
 	DumpToolVer       string
@@ -340,6 +349,9 @@ func (c *Config) Run(ctx context.Context, jobID int64, t Target) (res *Result, e
 				Err: fmt.Errorf("%w: staging usage %d already at budget %d", ErrStagingFull, used, c.QuotaBytes)}
 		}
 	}
+	if t.DumpJobs >= 2 {
+		return c.runDirectoryTar(ctx, jobID, t, bin, clientMajor, toolVersion, writerBudget)
+	}
 
 	// Budget watchdog: if the staging usage blows past the quota mid-dump,
 	// the context is canceled and the process group killed (round-2 P1-13).
@@ -397,10 +409,13 @@ func (c *Config) Run(ctx context.Context, jobID int64, t Target) (res *Result, e
 		return nil, &Classified{Class: pgclient.ClassDisk, Err: err}
 	}
 	passFile := filepath.Join(passDir, "pgpass")
-	line := fmt.Sprintf("%s:%s:%s:%s:%s",
-		libpqField(t.Conn.Host), libpqField(t.Conn.Port), libpqField(t.Conn.DBName),
-		libpqField(t.Conn.User), libpqField(t.Conn.Password))
-	if err := os.WriteFile(passFile, []byte(line+"\n"), 0o600); err != nil {
+	var passLines strings.Builder
+	for _, ep := range t.Conn.AllHosts() {
+		fmt.Fprintf(&passLines, "%s:%s:%s:%s:%s\n",
+			libpqField(ep.Host), libpqField(ep.Port), libpqField(t.Conn.DBName),
+			libpqField(t.Conn.User), libpqField(t.Conn.Password))
+	}
+	if err := os.WriteFile(passFile, []byte(passLines.String()), 0o600); err != nil {
 		return nil, &Classified{Class: pgclient.ClassDisk, Err: err}
 	}
 
@@ -423,7 +438,7 @@ func (c *Config) Run(ctx context.Context, jobID int64, t Target) (res *Result, e
 	// keeps pgx-side semantics controlled — the process itself is cleaned in
 	// main.go before anything PG-related parses config).
 	childEnv := filterEnv(os.Environ(), "PG")
-	childEnv = append(childEnv, "PGPASSFILE="+passFile)
+	childEnv = append(childEnv, "PGPASSFILE="+passFile, "LC_ALL=C")
 	if ca := pgclient.RootCAFile(); ca != "" {
 		childEnv = append(childEnv, "PGSSLROOTCERT="+ca)
 	}
@@ -443,6 +458,7 @@ func (c *Config) Run(ctx context.Context, jobID int64, t Target) (res *Result, e
 		args = append(args, "--statistics")
 		includeStats = true
 	}
+	args = appendFilterArgs(args, t)
 	args = append(args, "-d", dsn)
 	cmd := exec.CommandContext(runCtx, bin, args...)
 	cmd.Env = childEnv
@@ -630,6 +646,9 @@ func (c *Config) Run(ctx context.Context, jobID int64, t Target) (res *Result, e
 	}
 	return &Result{
 		ArtifactPath:      finalPath,
+		ArchiveFormat:     "custom",
+		DumpJobs:          1,
+		DumpBinPath:       bin,
 		SHA256:            hex.EncodeToString(hasher.Sum(nil)),
 		SizeBytes:         st.Size(),
 		DumpToolVer:       toolVersion,
@@ -642,6 +661,27 @@ func (c *Config) Run(ctx context.Context, jobID int64, t Target) (res *Result, e
 		PlaintextArc:      archiveCounter.n,
 		StdErrExcerpt:     excerpt,
 	}, nil
+}
+
+// appendFilterArgs appends pg_dump schema/table-data selection flags.
+// When any schema filter is active, pg_dump disables Large Objects by default,
+// so --blobs is passed explicitly to stay consistent with HasLargeObjects
+// (Pi Review P1-5).
+func appendFilterArgs(args []string, t Target) []string {
+	hasSchemaFilter := len(t.IncludeSchemas) > 0 || len(t.ExcludeSchemas) > 0
+	for _, s := range t.IncludeSchemas {
+		args = append(args, "--schema="+s)
+	}
+	for _, s := range t.ExcludeSchemas {
+		args = append(args, "--exclude-schema="+s)
+	}
+	if hasSchemaFilter {
+		args = append(args, "--blobs")
+	}
+	for _, tbl := range t.ExcludeTableData {
+		args = append(args, "--exclude-table-data="+tbl)
+	}
+	return args
 }
 
 // KillGroup force-terminates a dump process group (cancel path).
@@ -746,33 +786,50 @@ func syncDir(dir string) error {
 	return d.Close()
 }
 
-// guardedDSN validates the target host against netguard and pins resolved
-// allowed IP addresses via libpq's hostaddr parameter (keeping host intact
-// for TLS SNI / verify-full certificate validation and .pgpass matching).
-// Forbidden IPs are filtered out while preserving multi-address failover; if
-// no allowed IP remains, the connection fails closed.
+// guardedDSN validates every host in conn.AllHosts() against netguard and pins
+// resolved allowed IP addresses via libpq's hostaddr parameter (keeping host
+// intact for TLS SNI / verify-full certificate validation and .pgpass matching
+// across single-host and multi-host HA failover).
 func (c *Config) guardedDSN(ctx context.Context, conn *pgclient.ConnInfo) (string, error) {
-	if err := netguard.CheckHost(conn.Host); err != nil {
-		return "", err
-	}
+	eps := conn.AllHosts()
 	// Unix domain socket path (unreachable from ParseURI in production, kept for tests).
-	if strings.HasPrefix(conn.Host, "/") {
-		return conn.DSN(), nil
-	}
-	// Literal IP already checked by netguard.CheckHost.
-	if addr, err := netip.ParseAddr(conn.Host); err == nil {
-		if err := netguard.CheckAddr(addr); err != nil {
+	if len(eps) == 1 && strings.HasPrefix(eps[0].Host, "/") {
+		if err := netguard.CheckHost(eps[0].Host); err != nil {
 			return "", err
 		}
 		return conn.DSN(), nil
 	}
 	// Fake pg_dump unit tests without a custom resolver skip live DNS lookup.
 	if c.BinDirOverride != "" && c.ResolveHost == nil {
+		for _, ep := range eps {
+			if err := netguard.CheckHost(ep.Host); err != nil {
+				return "", err
+			}
+		}
 		return conn.DSN(), nil
 	}
-	allowed, err := pgclient.ResolvePinned(ctx, conn.Host, c.ResolveHost)
-	if err != nil {
-		return "", err
+	perHostIPs := make([][]string, len(eps))
+	allLiteral := true
+	for i, ep := range eps {
+		if err := netguard.CheckHost(ep.Host); err != nil {
+			return "", err
+		}
+		if addr, err := netip.ParseAddr(ep.Host); err == nil {
+			if err := netguard.CheckAddr(addr); err != nil {
+				return "", err
+			}
+			perHostIPs[i] = []string{addr.Unmap().String()}
+			continue
+		}
+		allLiteral = false
+		allowed, err := pgclient.ResolvePinned(ctx, ep.Host, c.ResolveHost)
+		if err != nil {
+			return "", err
+		}
+		perHostIPs[i] = allowed
 	}
-	return conn.DSNWithHostaddr(allowed), nil
+	if allLiteral {
+		return conn.DSN(), nil
+	}
+	return conn.DSNWithHostaddrs(perHostIPs), nil
 }

@@ -70,6 +70,14 @@ CockroachDB 不是 PostgreSQL：它只支持纯文本格式的仅结构导出，
   `disable` 仅用于你信任的私有网络（密码与数据明文传输）。
 - 本地回环地址缺省按 `prefer` 处理（后端解析时的默认，非界面补全）。
 
+## 多主机 HA 连接串、`channel_binding` 与只读从库路由
+
+SupaCove 原生支持以下标准 libpq 连接串特性（最大 URI 长度 `2048` 字节）：
+
+- **SCRAM 通道绑定（`channel_binding`）**：接受 `prefer`、`require`、`disable`（例如 Neon 官方连接串自带的 `sslmode=require&channel_binding=require` 可直接原样粘贴使用）。
+- **只读从库路由（`target_session_attrs`）**：接受 `any`、`read-write`、`read-only`、`primary`、`standby`、`prefer-standby`。用于备份源库时，可将定时逻辑导出分流到备库（外置恢复验证目标会自动拒绝 `read-only` / `standby` / `prefer-standby`）。
+- **多主机高可用 URI**：支持最多 8 台逗号分隔主机（含 `[IPv6]:port`，如 `postgresql://user:pass@pg1.internal:5432,pg2.internal:5432/app?sslmode=require&target_session_attrs=prefer-standby`）。每台主机均独立经过 `netguard` SSRF 校验并按主机精确固定 IP（fail-closed），不会因首台不可达而破坏 TLS SNI / 证书主机名校验。
+
 ## 连接失败怎么读
 
 注册返回 422 时，界面只给出固定文案（“连接测试失败——请检查主机、端口、凭据和

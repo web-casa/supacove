@@ -6,6 +6,7 @@ package manifest
 
 import (
 	"encoding/json"
+	"fmt"
 	"time"
 )
 
@@ -17,15 +18,26 @@ type Manifest struct {
 	// DumpStartedAt is when the pg_dump EXECUTION started — not the moment
 	// the server snapshot was taken (that instant is not observable through
 	// pg_dump and is honestly unknown; round-1 review P1-10).
-	DumpStartedAt time.Time    `json:"dumpStartedAt"`
-	FinishedAt    time.Time    `json:"finishedAt"` // artifact committed
-	Database      Database     `json:"database"`
-	Source        Source       `json:"source"`
-	Backup        Backup       `json:"backup"`
-	Selection     Selection    `json:"selection"`
-	Verification  Verification `json:"verification"`
-	Dependencies  Deps         `json:"dependencies"`
-	Archive       Archive      `json:"archive"`
+	DumpStartedAt time.Time       `json:"dumpStartedAt"`
+	FinishedAt    time.Time       `json:"finishedAt"` // artifact committed
+	Database      Database        `json:"database"`
+	Source        Source          `json:"source"`
+	Backup        Backup          `json:"backup"`
+	Selection     Selection       `json:"selection"`
+	Verification  Verification    `json:"verification"`
+	Dependencies  Deps            `json:"dependencies"`
+	Archive       Archive         `json:"archive"`
+	Globals       *GlobalsArchive `json:"globals,omitempty"`
+}
+
+// GlobalsArchive describes the optional companion pg_dumpall --globals-only
+// encrypted export (roles, memberships, tablespaces).
+type GlobalsArchive struct {
+	FileName              string `json:"fileName,omitempty"`
+	SHA256                string `json:"sha256,omitempty"`
+	SizeBytes             int64  `json:"sizeBytes,omitempty"`
+	IncludesRolePasswords bool   `json:"includesRolePasswords"`
+	Warning               string `json:"warning,omitempty"`
 }
 
 type Database struct {
@@ -34,11 +46,17 @@ type Database struct {
 	EnvTag   string `json:"envTag,omitempty"`
 }
 
+type HostPort struct {
+	Host string `json:"host"`
+	Port string `json:"port"`
+}
+
 type Source struct {
-	Host          string `json:"host"`
-	Port          string `json:"port,omitempty"`
-	DBName        string `json:"dbname"`
-	ServerVersion string `json:"serverVersion"`
+	Host          string     `json:"host"`
+	Port          string     `json:"port,omitempty"`
+	Hosts         []HostPort `json:"hosts,omitempty"`
+	DBName        string     `json:"dbname"`
+	ServerVersion string     `json:"serverVersion"`
 	// PhysicalSizeBytes is the source database's reported physical size at
 	// dump time (pg_database_size; 0 = unknown). Measured by the server —
 	// NOT derived from the archive (dev-plan §0 volume metrics).
@@ -52,9 +70,11 @@ type ToolVersions struct {
 }
 
 type Backup struct {
-	Mode              string       `json:"mode"`        // "full" (v1)
-	Format            string       `json:"format"`      // "pg_dump custom (-Fc)"
-	Compression       string       `json:"compression"` // actual pg_dump compression algorithm/spec
+	Mode              string       `json:"mode"`                    // "full" or "filtered"
+	Format            string       `json:"format"`                  // "pg_dump custom (-Fc)" or "pg_dump directory tar (-Fd)"
+	ArchiveFormat     string       `json:"archiveFormat,omitempty"` // "custom" | "directory_tar"
+	DumpJobs          int          `json:"dumpJobs,omitempty"`      // 1..8
+	Compression       string       `json:"compression"`             // actual pg_dump compression algorithm/spec
 	IncludeStatistics bool         `json:"includeStatistics,omitempty"`
 	MinRestoreMajor   int          `json:"minRestoreMajor,omitempty"`
 	MinTargetMajor    int          `json:"minTargetMajor,omitempty"`
@@ -70,9 +90,11 @@ type Verification struct {
 }
 
 type Selection struct {
-	Schemas        []string `json:"schemas,omitempty"`
-	ExcludeSchemas []string `json:"excludeSchemas,omitempty"`
-	Rule           string   `json:"rule"` // human-readable selection statement
+	Schemas            []string `json:"schemas,omitempty"`
+	ExcludeSchemas     []string `json:"excludeSchemas,omitempty"`
+	ExcludeTableData   []string `json:"excludeTableData,omitempty"`
+	FilteredTableCount *int64   `json:"filteredTableCount,omitempty"`
+	Rule               string   `json:"rule"` // human-readable selection statement
 }
 
 type Deps struct {
@@ -131,11 +153,16 @@ func Marshal(m *Manifest) ([]byte, error) {
 	return json.MarshalIndent(m, "", "  ")
 }
 
-// Unmarshal parses a manifest file's bytes.
+// Unmarshal parses a manifest file's bytes and rejects unknown future
+// formatVersion values so an older instance never misinterprets a newer
+// manifest's object baseline (Pi-2 P2-5).
 func Unmarshal(b []byte) (*Manifest, error) {
 	m := &Manifest{}
 	if err := json.Unmarshal(b, m); err != nil {
 		return nil, err
+	}
+	if m.FormatVersion > FormatVersion {
+		return nil, fmt.Errorf("unsupported manifest formatVersion %d (this SupaCove supports up to %d)", m.FormatVersion, FormatVersion)
 	}
 	return m, nil
 }

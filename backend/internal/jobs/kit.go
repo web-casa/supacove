@@ -21,7 +21,7 @@ import (
 // manifest, which remains the authoritative restore description.
 func (r *Runner) BackfillRecoveryKits(ctx context.Context) {
 	rows, err := r.authDB.QueryContext(ctx, `
-		SELECT id, COALESCE(manifest_path,''), COALESCE(platform,''),
+		SELECT id, database_id, COALESCE(manifest_path,''), COALESCE(platform,''),
 		       COALESCE(recovery_kit_path,'')
 		FROM jobs
 		WHERE status = 'succeeded' AND manifest_path != ''`)
@@ -31,6 +31,7 @@ func (r *Runner) BackfillRecoveryKits(ctx context.Context) {
 	}
 	type job struct {
 		id       int64
+		dbID     int64
 		manifest string
 		platform string
 		kitPath  string
@@ -38,7 +39,7 @@ func (r *Runner) BackfillRecoveryKits(ctx context.Context) {
 	var jobsList []job
 	for rows.Next() {
 		var j job
-		if err := rows.Scan(&j.id, &j.manifest, &j.platform, &j.kitPath); err != nil {
+		if err := rows.Scan(&j.id, &j.dbID, &j.manifest, &j.platform, &j.kitPath); err != nil {
 			rows.Close() //nolint:sqlclosecheck // rows are fully consumed and closed BEFORE the write loop (round-2 P2-02): holding a read cursor across writes is the hazard this rule misses
 			r.log.Error("kit backfill scan failed", "err", err)
 			return
@@ -75,11 +76,21 @@ func (r *Runner) BackfillRecoveryKits(ctx context.Context) {
 		if platform == "" {
 			platform = platformpkg.Generic
 		}
+		restoreJobs := 1
+		if j.dbID > 0 {
+			if opts, oerr := GetDatabaseBackupOptions(r.authDB, j.dbID); oerr == nil && opts.RestoreJobs >= 1 {
+				restoreJobs = opts.RestoreJobs
+			}
+		}
 		kitPath := j.manifest + ".restore.sh"
-		script := recovery.GenerateRestoreScriptWithTables(recovery.KitInput{
+		kitIn := recovery.KitInput{
 			BackupUUID:                m.BackupID,
 			Platform:                  platform,
 			ArtifactFileName:          m.Archive.FileName,
+			ArchiveFormat:             m.Backup.ArchiveFormat,
+			RestoreJobs:               restoreJobs,
+			SelectionRule:             m.Selection.Rule,
+			SourceHost:                m.Source.Host,
 			SHA256:                    m.Archive.SHA256,
 			KeyID:                     m.Archive.Encryption.KeyID,
 			Recipient:                 m.Archive.Encryption.Recipient,
@@ -88,7 +99,13 @@ func (r *Runner) BackfillRecoveryKits(ctx context.Context) {
 			Compression:               m.Backup.Compression,
 			StandardConformingStrings: m.Dependencies.StandardConformingStrings,
 			ClientMajor:               m.Backup.ToolVersions.ClientMajor,
-		}, expectedTables)
+		}
+		if m.Globals != nil && m.Globals.FileName != "" {
+			kitIn.GlobalsFileName = m.Globals.FileName
+			kitIn.GlobalsSHA256 = m.Globals.SHA256
+			kitIn.GlobalsIncludesPasswords = m.Globals.IncludesRolePasswords
+		}
+		script := recovery.GenerateRestoreScriptWithTables(kitIn, expectedTables)
 		if werr := durableWriteFile(kitPath, []byte(script)); werr != nil {
 			r.log.Error("kit backfill write failed", "job", j.id, "err", werr)
 			continue

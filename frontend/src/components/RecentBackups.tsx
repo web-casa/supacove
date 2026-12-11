@@ -7,12 +7,14 @@ import {
   CloudUpload,
   Download,
   History,
+  KeyRound,
   LifeBuoy,
   Wrench,
 } from "lucide-react";
 import {
   ApiError,
   artifactDownloadPath,
+  globalsDownloadPath,
   kitDownloadPath,
   presignedUrl,
   type Task,
@@ -68,6 +70,13 @@ function TaskRow({
       }
     },
     onSuccess: ({ url, win }) => {
+      const safe =
+        url.startsWith("/api/") ||
+        /^https?:\/\//i.test(url);
+      if (!safe) {
+        win?.close();
+        return;
+      }
       if (win && !win.closed) {
         setFallbackUrl(null);
         win.location.replace(url);
@@ -97,6 +106,11 @@ function TaskRow({
           {t.attempt > 1 && (
             <span className="chip">
               {tr("backups.attempt", { n: t.attempt })}
+            </span>
+          )}
+          {t.archiveFormat === "directory_tar" && (
+            <span className="chip mono">
+              {tr("backups.badge.parallelDir", { n: t.dumpJobs ?? 2 })}
             </span>
           )}
         </div>
@@ -150,6 +164,17 @@ function TaskRow({
               {tr("backups.kit")}
             </LinkButton>
           )}
+          {t.status === "succeeded" && t.hasGlobals && (
+            <LinkButton
+              variant="ghost"
+              size="sm"
+              icon={KeyRound}
+              href={globalsDownloadPath(t.id)}
+              download={`backup-job${t.id}.globals.sql.age`}
+            >
+              {tr("backups.globals")}
+            </LinkButton>
+          )}
           {t.status === "succeeded" && committed && (
             <Button
               variant="ghost"
@@ -169,7 +194,11 @@ function TaskRow({
                 size="sm"
                 icon={Download}
                 href={artifactDownloadPath(t.id)}
-                download={`backup-job${t.id}.dump.age`}
+                download={
+                  t.archiveFormat === "directory_tar"
+                    ? `backup-job${t.id}.dir.tar.age`
+                    : `backup-job${t.id}.dump.age`
+                }
               >
                 {tr("backups.download")}
               </LinkButton>

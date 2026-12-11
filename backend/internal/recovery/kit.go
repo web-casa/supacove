@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/web-casa/supacove/backend/internal/agekey"
+	"github.com/web-casa/supacove/backend/internal/pgclient"
 	platformpkg "github.com/web-casa/supacove/backend/internal/platform"
 )
 
@@ -23,6 +24,13 @@ type KitInput struct {
 	BackupUUID                string
 	Platform                  platformpkg.Platform
 	ArtifactFileName          string
+	ArchiveFormat             string // "custom" | "directory_tar"
+	RestoreJobs               int    // default parallel pg_restore jobs (1..8)
+	SelectionRule             string // sanitized selection summary for script header
+	GlobalsFileName           string // optional companion globals file name
+	GlobalsSHA256             string // optional SHA-256 of companion globals ciphertext
+	GlobalsIncludesPasswords  bool   // true when pg_dumpall exported role password hashes
+	SourceHost                string // sanitized source host for globals confirmation banner
 	SHA256                    string
 	KeyID                     string
 	Recipient                 string
@@ -76,6 +84,27 @@ func sanitizeCompression(s string) string {
 	}
 	if out == "" {
 		return "unknown"
+	}
+	return out
+}
+
+// sanitizeRuleText strips newlines, control chars, and shell-significant chars
+// so Selection.Rule can never break out of a header comment (Pi Review P1-8).
+func sanitizeRuleText(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9',
+			r == '-', r == '_', r == '.', r == ':', r == ',', r == ';', r == ' ', r == '(', r == ')':
+			b.WriteRune(r)
+		default:
+			b.WriteByte(' ')
+		}
+	}
+	out := strings.TrimSpace(b.String())
+	if len(out) > 200 {
+		out = out[:200]
 	}
 	return out
 }
@@ -142,16 +171,23 @@ case "$PROFILE" in
 esac
 
 usage() {
-  echo "Usage: sh restore.sh <target_conninfo_without_password> <encrypted_file>" >&2
+  echo "Usage: sh restore.sh <target_conninfo_without_password> <encrypted_file> [globals_file]" >&2
   echo "Export the password via PGPASSWORD; never inline it in the connection string." >&2
+  echo "Optional: SUPACOVE_APPLY_GLOBALS=1 with [globals_file] to apply cluster roles/tablespaces." >&2
   exit 2
 }
 
 TARGET_URL="${1:-}"
 ENCRYPTED_FILE="${2:-}"
+GLOBALS_FILE="${3:-}"
 [ -n "$TARGET_URL" ] || usage
 [ -n "$ENCRYPTED_FILE" ] || usage
 AGE_IDENTITY_FILE="${AGE_IDENTITY_FILE:?Set AGE_IDENTITY_FILE to the offline age identity file}"
+RESTORE_JOBS="${SUPACOVE_RESTORE_JOBS:-%[11]s}"
+case "$RESTORE_JOBS" in
+  [1-8]) : ;;
+  *) echo "ERROR: SUPACOVE_RESTORE_JOBS must be an integer between 1 and 8." >&2; exit 2 ;;
+esac
 
 case "$TARGET_URL" in
   *%%*)
@@ -184,7 +220,7 @@ case "$TARGET_URL" in
         esac
         KEY="${PAIR%%%%=*}"
         case "$KEY" in
-          sslmode|sslcert|sslkey|sslrootcert|sslnegotiation|connect_timeout|application_name) : ;;
+          sslmode|sslcert|sslkey|sslrootcert|sslnegotiation|channel_binding|target_session_attrs|connect_timeout|application_name) : ;;
           *) echo "ERROR: unsupported connection parameter '$KEY'. Only TLS/timeout parameters" >&2
              echo "are accepted here; pass credentials via PGPASSWORD, never in the URI." >&2
              exit 2 ;;
@@ -248,7 +284,7 @@ case "$TARGET_URL" in
           PENDING_KEY="$K" ;;
       esac
       case "$K" in
-        [Hh][Oo][Ss][Tt]|[Hh][Oo][Ss][Tt][Aa][Dd][Dd][Rr]|[Pp][Oo][Rr][Tt]|[Dd][Bb][Nn][Aa][Mm][Ee]|[Uu][Ss][Ee][Rr]|[Ss][Ss][Ll][Mm][Oo][Dd][Ee]|[Ss][Ss][Ll][Cc][Ee][Rr][Tt]|[Ss][Ss][Ll][Kk][Ee][Yy]|[Ss][Ss][Ll][Rr][Oo][Oo][Tt][Cc][Ee][Rr][Tt]|[Ss][Ss][Ll][Nn][Ee][Gg][Oo][Tt][Ii][Aa][Tt][Ii][Oo][Nn]|[Cc][Oo][Nn][Nn][Ee][Cc][Tt]_[Tt][Ii][Mm][Ee][Oo][Uu][Tt]|[Aa][Pp][Pp][Ll][Ii][Cc][Aa][Tt][Ii][Oo][Nn]_[Nn][Aa][Mm][Ee]) : ;;
+        [Hh][Oo][Ss][Tt]|[Hh][Oo][Ss][Tt][Aa][Dd][Dd][Rr]|[Pp][Oo][Rr][Tt]|[Dd][Bb][Nn][Aa][Mm][Ee]|[Uu][Ss][Ee][Rr]|[Ss][Ss][Ll][Mm][Oo][Dd][Ee]|[Ss][Ss][Ll][Cc][Ee][Rr][Tt]|[Ss][Ss][Ll][Kk][Ee][Yy]|[Ss][Ss][Ll][Rr][Oo][Oo][Tt][Cc][Ee][Rr][Tt]|[Ss][Ss][Ll][Nn][Ee][Gg][Oo][Tt][Ii][Aa][Tt][Ii][Oo][Nn]|[Cc][Hh][Aa][Nn][Nn][Ee][Ll]_[Bb][Ii][Nn][Dd][Ii][Nn][Gg]|[Tt][Aa][Rr][Gg][Ee][Tt]_[Ss][Ee][Ss][Ss][Ii][Oo][Nn]_[Aa][Tt][Tt][Rr][Ss]|[Cc][Oo][Nn][Nn][Ee][Cc][Tt]_[Tt][Ii][Mm][Ee][Oo][Uu][Tt]|[Aa][Pp][Pp][Ll][Ii][Cc][Aa][Tt][Ii][Oo][Nn]_[Nn][Aa][Mm][Ee]) : ;;
         [Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd])
           echo "ERROR: the connection string appears to contain an inline password." >&2
           echo "Pass credentials via PGPASSWORD, never in the connection string." >&2
@@ -269,7 +305,7 @@ case "$AGE_IDENTITY_FILE" in
   *) echo "ERROR: AGE_IDENTITY_FILE must be an absolute path." >&2; exit 2 ;;
 esac
 
-for tool in age pg_restore psql; do
+for tool in %[12]s; do
   if ! command -v "$tool" >/dev/null 2>&1; then
     echo "ERROR: required tool not found: $tool" >&2
     exit 3
@@ -282,22 +318,28 @@ if [ ! -f "$ENCRYPTED_FILE" ]; then
   exit 1
 fi
 
-HASH_HEX=""
-if command -v sha256sum >/dev/null 2>&1; then
-  HASH_HEX=$(sha256sum < "$ENCRYPTED_FILE" 2>/dev/null | cut -d' ' -f1)
-elif command -v shasum >/dev/null 2>&1; then
-  HASH_HEX=$(shasum -a 256 < "$ENCRYPTED_FILE" 2>/dev/null | cut -d' ' -f1)
-else
+calc_sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum < "$1" 2>/dev/null | cut -d' ' -f1
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 < "$1" 2>/dev/null | cut -d' ' -f1
+  else
+    return 3
+  fi
+}
+
+HASH_HEX=$(calc_sha256 "$ENCRYPTED_FILE") || {
   echo "ERROR: no sha256 tool available (need sha256sum or shasum)." >&2
   exit 3
-fi
+}
 if [ "$HASH_HEX" != "%[3]s" ]; then
   echo "ERROR: ciphertext SHA-256 mismatch (want %[3]s, got $HASH_HEX)." >&2
   echo "The encrypted file is not the backup this kit was generated for." >&2
   exit 1
 fi
 
-WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/supacove-restore.XXXXXX") || exit 3
+WORK_BASE="${SUPACOVE_WORKDIR:-${TMPDIR:-/tmp}}"
+WORK_DIR=$(mktemp -d "$WORK_BASE/supacove-restore.XXXXXX") || exit 3
 chmod 700 "$WORK_DIR"
 DUMP_FILE="$WORK_DIR/plaintext.dump"
 cleanup() { rm -rf "$WORK_DIR"; }
@@ -307,7 +349,7 @@ trap 'exit 143' TERM
 trap 'exit 129' HUP
 
 echo "[1/4] Checking target..."
-PRE_TABLES=$(psql --dbname="$TARGET_URL" -X -v ON_ERROR_STOP=1 -At -c "SELECT count(*) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema','pg_toast')") || {
+PRE_TABLES=$(psql --dbname="$TARGET_URL" -X -v ON_ERROR_STOP=1 -At -c "SELECT count(*) FROM pg_tables WHERE schemaname NOT IN (%[16]s)") || {
   echo "ERROR: could not read the target database state (connection or permission problem)." >&2
   exit 1
 }
@@ -338,10 +380,10 @@ if [ "$PROFILE" = "supabase" ]; then
   fi
 fi
 %[10]s
+%[13]s
 
 echo "[2/4] Decrypting..."
-age --decrypt -i "$AGE_IDENTITY_FILE" -o "$DUMP_FILE" "$ENCRYPTED_FILE"
-[ -s "$DUMP_FILE" ] || { echo "ERROR: decryption produced an empty file." >&2; exit 1; }
+%[14]s
 
 echo "[3/4] Restoring..."
 if [ "$PROFILE" = "supabase" ]; then
@@ -437,25 +479,57 @@ if [ "$PROFILE" = "supabase" ]; then
     exit 1
   }
   echo "Supabase profile: $SKIPPED archive entries left out (the grant on graphql_public.graphql, a function Supabase creates itself)."
-  if ! pg_restore --dbname="$TARGET_URL" --exit-on-error --no-owner --use-list="$USE_FILE" "$DUMP_FILE"; then
-    echo "ERROR: pg_restore failed. The target may be PARTIALLY written;" >&2
-    echo "drop the database and start from an empty target before retrying." >&2
-    exit 1
+  if [ "${SUPACOVE_APPLY_TABLESPACES:-0}" = "1" ]; then
+    if ! pg_restore %[15]s--dbname="$TARGET_URL" --exit-on-error --no-owner --use-list="$USE_FILE" "$DUMP_FILE"; then
+      echo "ERROR: pg_restore failed. The target may be PARTIALLY written;" >&2
+      echo "drop the database and start from an empty target before retrying." >&2
+      exit 1
+    fi
+  else
+    if ! pg_restore %[15]s--dbname="$TARGET_URL" --exit-on-error --no-owner --use-list="$USE_FILE" --no-tablespaces "$DUMP_FILE"; then
+      echo "ERROR: pg_restore failed. The target may be PARTIALLY written;" >&2
+      echo "drop the database and start from an empty target before retrying." >&2
+      exit 1
+    fi
   fi
 else
   if ! pg_restore --list "$DUMP_FILE" >/dev/null; then
     echo "ERROR: could not read the archive's table of contents; target was NOT modified." >&2
     exit 1
   fi
-  if ! pg_restore --dbname="$TARGET_URL" --exit-on-error --no-owner "$DUMP_FILE"; then
-    echo "ERROR: pg_restore failed. The target may be PARTIALLY written;" >&2
-    echo "drop the database and start from an empty target before retrying." >&2
-    exit 1
+  if [ "$RESTORE_JOBS" -gt 1 ]; then
+    if [ "${SUPACOVE_APPLY_TABLESPACES:-0}" = "1" ]; then
+      if ! pg_restore %[15]s--jobs="$RESTORE_JOBS" --dbname="$TARGET_URL" --exit-on-error --no-owner "$DUMP_FILE"; then
+        echo "ERROR: pg_restore failed. The target may be PARTIALLY written;" >&2
+        echo "drop the database and start from an empty target before retrying." >&2
+        exit 1
+      fi
+    else
+      if ! pg_restore %[15]s--jobs="$RESTORE_JOBS" --dbname="$TARGET_URL" --exit-on-error --no-owner --no-tablespaces "$DUMP_FILE"; then
+        echo "ERROR: pg_restore failed. The target may be PARTIALLY written;" >&2
+        echo "drop the database and start from an empty target before retrying." >&2
+        exit 1
+      fi
+    fi
+  else
+    if [ "${SUPACOVE_APPLY_TABLESPACES:-0}" = "1" ]; then
+      if ! pg_restore %[15]s--dbname="$TARGET_URL" --exit-on-error --no-owner "$DUMP_FILE"; then
+        echo "ERROR: pg_restore failed. The target may be PARTIALLY written;" >&2
+        echo "drop the database and start from an empty target before retrying." >&2
+        exit 1
+      fi
+    else
+      if ! pg_restore %[15]s--dbname="$TARGET_URL" --exit-on-error --no-owner --no-tablespaces "$DUMP_FILE"; then
+        echo "ERROR: pg_restore failed. The target may be PARTIALLY written;" >&2
+        echo "drop the database and start from an empty target before retrying." >&2
+        exit 1
+      fi
+    fi
   fi
 fi
 
 echo "[4/4] Verifying restored object count..."
-POST_TABLES=$(psql --dbname="$TARGET_URL" -X -v ON_ERROR_STOP=1 -At -c "SELECT count(*) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema','pg_toast')") || {
+POST_TABLES=$(psql --dbname="$TARGET_URL" -X -v ON_ERROR_STOP=1 -At -c "SELECT count(*) FROM pg_tables WHERE schemaname NOT IN (%[16]s)") || {
   echo "ERROR: could not verify the restored tables. The target may be PARTIALLY written." >&2
   exit 1
 }
@@ -661,9 +735,39 @@ func GenerateRestoreScriptWithTables(in KitInput, expectedTables int64) string {
 		noteLines.WriteString(sanitizeCompression(comp))
 		noteLines.WriteString("\n")
 	}
+	if in.ArchiveFormat == "directory_tar" {
+		noteLines.WriteString("# Archive format: directory_tar (pg_dump -Fd packed as tar+age)\n")
+	}
+	if rule := sanitizeRuleText(in.SelectionRule); rule != "" {
+		noteLines.WriteString("# Selection: ")
+		noteLines.WriteString(rule)
+		noteLines.WriteString("\n")
+	}
+	if in.GlobalsFileName != "" {
+		noteLines.WriteString("# Companion globals: ")
+		noteLines.WriteString(sanitizeMeta(in.GlobalsFileName))
+		if in.GlobalsSHA256 != "" {
+			noteLines.WriteString(" (sha256: ")
+			noteLines.WriteString(sanitizeMeta(in.GlobalsSHA256))
+			noteLines.WriteString(")")
+		}
+		noteLines.WriteString("\n")
+	}
 	profile := "generic"
 	if in.Platform == platformpkg.Supabase {
 		profile = "supabase"
+	}
+	restoreJobs := in.RestoreJobs
+	if restoreJobs < 1 || restoreJobs > 8 {
+		restoreJobs = 1
+	}
+	toolsList := "age pg_restore psql"
+	decryptBlock := customDecryptBlock
+	formatFlag := ""
+	if in.ArchiveFormat == "directory_tar" {
+		toolsList = "age pg_restore psql tar"
+		decryptBlock = directoryTarDecryptBlock
+		formatFlag = "--format=directory "
 	}
 	encHeader, versionCheck := encryptionFor(in.Recipient)
 	versionCheck += pgToolChecksFor(in)
@@ -677,7 +781,122 @@ func GenerateRestoreScriptWithTables(in KitInput, expectedTables int64) string {
 		profile,
 		encHeader,
 		versionCheck,
-		targetCompatChecksFor(in))
+		targetCompatChecksFor(in),
+		strconv.Itoa(restoreJobs),
+		toolsList,
+		globalsApplyBlockFor(in),
+		decryptBlock,
+		formatFlag,
+		pgclient.ExcludedInternalSchemasSQL)
+}
+
+const customDecryptBlock = `age --decrypt -i "$AGE_IDENTITY_FILE" -o "$DUMP_FILE" "$ENCRYPTED_FILE"
+[ -s "$DUMP_FILE" ] || { echo "ERROR: decryption produced an empty file." >&2; exit 1; }`
+
+const directoryTarDecryptBlock = `TAR_FILE="$WORK_DIR/archive.tar"
+DUMP_FILE="$WORK_DIR/dumpdir"
+age --decrypt -i "$AGE_IDENTITY_FILE" -o "$TAR_FILE" "$ENCRYPTED_FILE"
+[ -s "$TAR_FILE" ] || { echo "ERROR: decryption produced an empty archive." >&2; exit 1; }
+check_fd_entry() {
+  E="$1"
+  case "$E" in
+    ""|"."|".."|*/*|*"\\"*) return 1 ;;
+    toc.dat|blobs.toc) return 0 ;;
+    blobs_*.toc)
+      N="${E#blobs_}"
+      N="${N%.toc}"
+      case "$N" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac ;;
+    blob_*.dat.gz)  N="${E#blob_}"; N="${N%.dat.gz}";  case "$N" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac ;;
+    blob_*.dat.lz4) N="${E#blob_}"; N="${N%.dat.lz4}"; case "$N" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac ;;
+    blob_*.dat.zst) N="${E#blob_}"; N="${N%.dat.zst}"; case "$N" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac ;;
+    blob_*.dat)     N="${E#blob_}"; N="${N%.dat}";     case "$N" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac ;;
+    *.dat.gz)       N="${E%.dat.gz}";  case "$N" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac ;;
+    *.dat.lz4)      N="${E%.dat.lz4}"; case "$N" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac ;;
+    *.dat.zst)      N="${E%.dat.zst}"; case "$N" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac ;;
+    *.dat)          N="${E%.dat}";     case "$N" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac ;;
+    *) return 1 ;;
+  esac
+}
+TAR_VERBOSE="$WORK_DIR/tar.verbose"
+tar -tvf "$TAR_FILE" > "$TAR_VERBOSE" || { echo "ERROR: could not inspect decrypted directory tar." >&2; exit 1; }
+while IFS= read -r VLINE || [ -n "$VLINE" ]; do
+  case "$VLINE" in
+    -*) : ;;
+    *) echo "ERROR: directory archive contains non-regular tar entry: $VLINE" >&2; exit 1 ;;
+  esac
+done < "$TAR_VERBOSE"
+TAR_LIST="$WORK_DIR/tar.list"
+tar -tf "$TAR_FILE" > "$TAR_LIST" || { echo "ERROR: could not list decrypted directory tar." >&2; exit 1; }
+while IFS= read -r TAR_ENTRY || [ -n "$TAR_ENTRY" ]; do
+  if ! check_fd_entry "$TAR_ENTRY"; then
+    echo "ERROR: directory archive entry '$TAR_ENTRY' rejected by pg_dump -Fd allowlist." >&2
+    exit 1
+  fi
+done < "$TAR_LIST"
+mkdir -m 700 "$DUMP_FILE"
+tar -xf "$TAR_FILE" -C "$DUMP_FILE" || { echo "ERROR: could not extract decrypted directory archive." >&2; exit 1; }
+rm -f "$TAR_FILE"
+[ -s "$DUMP_FILE/toc.dat" ] || { echo "ERROR: extracted directory archive is missing toc.dat." >&2; exit 1; }`
+
+func globalsApplyBlockFor(in KitInput) string {
+	wantSHA := ""
+	if in.GlobalsSHA256 != "" {
+		wantSHA = sanitizeMeta(in.GlobalsSHA256)
+	}
+	srcHost := sanitizeMeta(in.SourceHost)
+	pwNote := "no role password hashes (exported with --no-role-passwords)"
+	if in.GlobalsIncludesPasswords {
+		pwNote = "INCLUDES ROLE PASSWORD HASHES (exported by superuser)"
+	}
+	shaCheck := ""
+	if wantSHA != "" {
+		shaCheck = `
+  G_HASH=$(calc_sha256 "$GLOBALS_FILE") || { echo "ERROR: no sha256 tool available." >&2; exit 3; }
+  if [ "$G_HASH" != "` + wantSHA + `" ]; then
+    echo "ERROR: globals SHA-256 mismatch (want ` + wantSHA + `, got $G_HASH)." >&2
+    exit 1
+  fi`
+	}
+	return `
+if [ "${SUPACOVE_APPLY_GLOBALS:-0}" = "1" ]; then
+  if [ -z "$GLOBALS_FILE" ] || [ ! -f "$GLOBALS_FILE" ]; then
+    echo "ERROR: SUPACOVE_APPLY_GLOBALS=1 requires a readable globals file as the 3rd argument." >&2
+    exit 2
+  fi` + shaCheck + `
+  echo "Applying cluster globals from source ` + srcHost + ` (` + pwNote + `)..."
+  EXISTING_ROLES=$(psql --dbname="$TARGET_URL" -X -v ON_ERROR_STOP=1 -At -c "SELECT count(*) FROM pg_roles WHERE rolname NOT LIKE 'pg_%' AND rolname NOT IN ('postgres', current_user)") || {
+    echo "ERROR: could not inspect existing roles on target cluster." >&2
+    exit 1
+  }
+  case "$EXISTING_ROLES" in
+    ''|*[!0-9]*) echo "ERROR: non-numeric role count from target cluster." >&2; exit 1 ;;
+  esac
+  if [ "$EXISTING_ROLES" != "0" ] && [ "${SUPACOVE_GLOBALS_FORCE:-0}" != "1" ]; then
+    echo "ERROR: target cluster already has $EXISTING_ROLES non-system role(s)." >&2
+    echo "Refusing to apply globals over an existing cluster; set SUPACOVE_GLOBALS_FORCE=1 to proceed." >&2
+    exit 1
+  fi
+  GLOBALS_RAW="$WORK_DIR/globals.raw.sql"
+  GLOBALS_SQL="$WORK_DIR/globals.sql"
+  age --decrypt -i "$AGE_IDENTITY_FILE" -o "$GLOBALS_RAW" "$GLOBALS_FILE"
+  [ -s "$GLOBALS_RAW" ] || { echo "ERROR: decrypted globals SQL is empty." >&2; exit 1; }
+  if [ "${SUPACOVE_APPLY_TABLESPACES:-0}" = "1" ]; then
+    cp "$GLOBALS_RAW" "$GLOBALS_SQL"
+  else
+    : > "$GLOBALS_SQL"
+    while IFS= read -r GLINE || [ -n "$GLINE" ]; do
+      case "$GLINE" in
+        "CREATE TABLESPACE "*|"ALTER TABLESPACE "*|"DROP TABLESPACE "*|"GRANT "*" ON TABLESPACE "*|"REVOKE "*" ON TABLESPACE "*|"COMMENT ON TABLESPACE "*|"SECURITY LABEL ON TABLESPACE "*) continue ;;
+      esac
+      printf '%s\n' "$GLINE" >> "$GLOBALS_SQL"
+    done < "$GLOBALS_RAW"
+  fi
+  psql --dbname="$TARGET_URL" -X -v ON_ERROR_STOP=1 -f "$GLOBALS_SQL" || {
+    echo "ERROR: failed applying companion globals SQL to target cluster." >&2
+    exit 1
+  }
+  rm -f "$GLOBALS_RAW" "$GLOBALS_SQL"
+fi`
 }
 
 // GenerateRecoveryGuide returns platform-specific recovery guidance text.

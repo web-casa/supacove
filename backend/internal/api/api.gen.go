@@ -118,6 +118,12 @@ const (
 	Never   OverviewEntryState = "never"
 )
 
+// Defines values for TaskArchiveFormat.
+const (
+	Custom       TaskArchiveFormat = "custom"
+	DirectoryTar TaskArchiveFormat = "directory_tar"
+)
+
 // Defines values for TaskErrorClass.
 const (
 	TaskErrorClassAuth          TaskErrorClass = "auth"
@@ -204,6 +210,7 @@ const (
 
 // Defines values for VerifyTableRowCheckStatus.
 const (
+	DataExcluded   VerifyTableRowCheckStatus = "data_excluded"
 	EmptyViolation VerifyTableRowCheckStatus = "empty_violation"
 	Passed         VerifyTableRowCheckStatus = "passed"
 )
@@ -272,9 +279,19 @@ type Database struct {
 // DatabasePlatform defines model for Database.Platform.
 type DatabasePlatform string
 
+// DatabaseBackupOptions defines model for DatabaseBackupOptions.
+type DatabaseBackupOptions struct {
+	DumpJobs         int      `json:"dumpJobs"`
+	ExcludeSchemas   []string `json:"excludeSchemas"`
+	ExcludeTableData []string `json:"excludeTableData"`
+	IncludeGlobals   bool     `json:"includeGlobals"`
+	IncludeSchemas   []string `json:"includeSchemas"`
+	RestoreJobs      int      `json:"restoreJobs"`
+}
+
 // DatabaseCreate defines model for DatabaseCreate.
 type DatabaseCreate struct {
-	// ConnectionUri postgres:// URI; stored AES-GCM-encrypted, never returned.
+	// ConnectionUri postgres:// URI (supports multi-host HA, channel_binding, target_session_attrs); stored AES-GCM-encrypted, never returned.
 	ConnectionUri string                  `json:"connectionUri"`
 	EnvTag        *string                 `json:"envTag,omitempty"`
 	Name          string                  `json:"name"`
@@ -579,15 +596,23 @@ type StatsSummary struct {
 
 // Task defines model for Task.
 type Task struct {
-	ArtifactSha256  *string         `json:"artifactSha256,omitempty"`
-	ArtifactSize    *int64          `json:"artifactSize,omitempty"`
-	Attempt         int             `json:"attempt"`
-	CancelRequested *bool           `json:"cancelRequested,omitempty"`
-	DatabaseId      int64           `json:"databaseId"`
-	ErrorClass      *TaskErrorClass `json:"errorClass,omitempty"`
-	ErrorMessage    *string         `json:"errorMessage,omitempty"`
-	FinishedAt      *int64          `json:"finishedAt"`
-	HasManifest     *bool           `json:"hasManifest,omitempty"`
+	// ArchiveFormat Ciphertext archive format (custom -Fc or parallel directory_tar -Fd).
+	ArchiveFormat   *TaskArchiveFormat `json:"archiveFormat,omitempty"`
+	ArtifactSha256  *string            `json:"artifactSha256,omitempty"`
+	ArtifactSize    *int64             `json:"artifactSize,omitempty"`
+	Attempt         int                `json:"attempt"`
+	CancelRequested *bool              `json:"cancelRequested,omitempty"`
+	DatabaseId      int64              `json:"databaseId"`
+
+	// DumpJobs Parallel pg_dump worker count used for this backup.
+	DumpJobs     *int            `json:"dumpJobs,omitempty"`
+	ErrorClass   *TaskErrorClass `json:"errorClass,omitempty"`
+	ErrorMessage *string         `json:"errorMessage,omitempty"`
+	FinishedAt   *int64          `json:"finishedAt"`
+
+	// HasGlobals True when a companion pg_dumpall --globals-only encrypted artifact is available at /tasks/{id}/globals.
+	HasGlobals  *bool `json:"hasGlobals,omitempty"`
+	HasManifest *bool `json:"hasManifest,omitempty"`
 
 	// HasRecoveryKit A generated restore.sh kit is available for download.
 	HasRecoveryKit *bool `json:"hasRecoveryKit,omitempty"`
@@ -624,6 +649,9 @@ type Task struct {
 	// VerifyTables User tables found in the restored throwaway instance.
 	VerifyTables *int64 `json:"verifyTables,omitempty"`
 }
+
+// TaskArchiveFormat Ciphertext archive format (custom -Fc or parallel directory_tar -Fd).
+type TaskArchiveFormat string
 
 // TaskErrorClass defines model for Task.ErrorClass.
 type TaskErrorClass string
@@ -695,6 +723,7 @@ type VerifyObjectSummary struct {
 // VerifyReport defines model for VerifyReport.
 type VerifyReport struct {
 	ChecksSkipped      *[]string                 `json:"checksSkipped,omitempty"`
+	ExcludedDataTables *[]string                 `json:"excludedDataTables,omitempty"`
 	InvalidIndexes     *[]string                 `json:"invalidIndexes,omitempty"`
 	MissingObjects     *[]string                 `json:"missingObjects,omitempty"`
 	Objects            VerifyObjectSummary       `json:"objects"`
@@ -869,6 +898,9 @@ type PostAuthLoginJSONRequestBody = LoginRequest
 // CreateDatabaseJSONRequestBody defines body for CreateDatabase for application/json ContentType.
 type CreateDatabaseJSONRequestBody = DatabaseCreate
 
+// PutDatabaseBackupOptionsJSONRequestBody defines body for PutDatabaseBackupOptions for application/json ContentType.
+type PutDatabaseBackupOptionsJSONRequestBody = DatabaseBackupOptions
+
 // AssignDatabaseDestinationJSONRequestBody defines body for AssignDatabaseDestination for application/json ContentType.
 type AssignDatabaseDestinationJSONRequestBody = DestinationAssign
 
@@ -928,6 +960,12 @@ type ServerInterface interface {
 	// One database with its latest job summary.
 	// (GET /databases/{id})
 	GetDatabase(w http.ResponseWriter, r *http.Request, id int64)
+	// Per-database pg_dump filtering, companion globals export, and parallel dump/restore options.
+	// (GET /databases/{id}/backup-options)
+	GetDatabaseBackupOptions(w http.ResponseWriter, r *http.Request, id int64)
+	// Update per-database pg_dump filtering, companion globals export, and parallel dump/restore options.
+	// (PUT /databases/{id}/backup-options)
+	PutDatabaseBackupOptions(w http.ResponseWriter, r *http.Request, id int64)
 	// Enqueue a backup job for this database (returns immediately).
 	// (POST /databases/{id}/backups)
 	TriggerBackup(w http.ResponseWriter, r *http.Request, id int64)
@@ -1003,6 +1041,9 @@ type ServerInterface interface {
 	// Presigned GET URL for a remotely committed backup (15 min).
 	// (GET /tasks/{id}/download-url)
 	GetTaskDownloadURL(w http.ResponseWriter, r *http.Request, id int64)
+	// Stream the optional companion cluster globals ciphertext (pg_dumpall --globals-only, age-encrypted).
+	// (GET /tasks/{id}/globals)
+	DownloadTaskGlobals(w http.ResponseWriter, r *http.Request, id int64)
 	// Stream the generated restore.sh recovery kit for this backup.
 	// (GET /tasks/{id}/recovery-kit)
 	DownloadRecoveryKit(w http.ResponseWriter, r *http.Request, id int64)
@@ -1099,6 +1140,18 @@ func (_ Unimplemented) DeleteDatabase(w http.ResponseWriter, r *http.Request, id
 // One database with its latest job summary.
 // (GET /databases/{id})
 func (_ Unimplemented) GetDatabase(w http.ResponseWriter, r *http.Request, id int64) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// Per-database pg_dump filtering, companion globals export, and parallel dump/restore options.
+// (GET /databases/{id}/backup-options)
+func (_ Unimplemented) GetDatabaseBackupOptions(w http.ResponseWriter, r *http.Request, id int64) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// Update per-database pg_dump filtering, companion globals export, and parallel dump/restore options.
+// (PUT /databases/{id}/backup-options)
+func (_ Unimplemented) PutDatabaseBackupOptions(w http.ResponseWriter, r *http.Request, id int64) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -1249,6 +1302,12 @@ func (_ Unimplemented) DownloadTask(w http.ResponseWriter, r *http.Request, id i
 // Presigned GET URL for a remotely committed backup (15 min).
 // (GET /tasks/{id}/download-url)
 func (_ Unimplemented) GetTaskDownloadURL(w http.ResponseWriter, r *http.Request, id int64) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// Stream the optional companion cluster globals ciphertext (pg_dumpall --globals-only, age-encrypted).
+// (GET /tasks/{id}/globals)
+func (_ Unimplemented) DownloadTaskGlobals(w http.ResponseWriter, r *http.Request, id int64) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -1558,6 +1617,68 @@ func (siw *ServerInterfaceWrapper) GetDatabase(w http.ResponseWriter, r *http.Re
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetDatabase(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetDatabaseBackupOptions operation middleware
+func (siw *ServerInterfaceWrapper) GetDatabaseBackupOptions(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+
+	// ------------- Path parameter "id" -------------
+	var id int64
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, CookieAuthScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetDatabaseBackupOptions(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutDatabaseBackupOptions operation middleware
+func (siw *ServerInterfaceWrapper) PutDatabaseBackupOptions(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+
+	// ------------- Path parameter "id" -------------
+	var id int64
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, CookieAuthScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutDatabaseBackupOptions(w, r, id)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -2233,6 +2354,37 @@ func (siw *ServerInterfaceWrapper) GetTaskDownloadURL(w http.ResponseWriter, r *
 	handler.ServeHTTP(w, r)
 }
 
+// DownloadTaskGlobals operation middleware
+func (siw *ServerInterfaceWrapper) DownloadTaskGlobals(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+
+	// ------------- Path parameter "id" -------------
+	var id int64
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, CookieAuthScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DownloadTaskGlobals(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // DownloadRecoveryKit operation middleware
 func (siw *ServerInterfaceWrapper) DownloadRecoveryKit(w http.ResponseWriter, r *http.Request) {
 
@@ -2663,6 +2815,12 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 		r.Get(options.BaseURL+"/databases/{id}", wrapper.GetDatabase)
 	})
 	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/databases/{id}/backup-options", wrapper.GetDatabaseBackupOptions)
+	})
+	r.Group(func(r chi.Router) {
+		r.Put(options.BaseURL+"/databases/{id}/backup-options", wrapper.PutDatabaseBackupOptions)
+	})
+	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/databases/{id}/backups", wrapper.TriggerBackup)
 	})
 	r.Group(func(r chi.Router) {
@@ -2736,6 +2894,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/tasks/{id}/download-url", wrapper.GetTaskDownloadURL)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/tasks/{id}/globals", wrapper.DownloadTaskGlobals)
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/tasks/{id}/recovery-kit", wrapper.DownloadRecoveryKit)
@@ -3262,6 +3423,86 @@ func (response GetDatabase404JSONResponse) VisitGetDatabaseResponse(w http.Respo
 type GetDatabase500JSONResponse struct{ InternalJSONResponse }
 
 func (response GetDatabase500JSONResponse) VisitGetDatabaseResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type GetDatabaseBackupOptionsRequestObject struct {
+	Id int64 `json:"id"`
+}
+
+type GetDatabaseBackupOptionsResponseObject interface {
+	VisitGetDatabaseBackupOptionsResponse(w http.ResponseWriter) error
+}
+
+type GetDatabaseBackupOptions200JSONResponse DatabaseBackupOptions
+
+func (response GetDatabaseBackupOptions200JSONResponse) VisitGetDatabaseBackupOptionsResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type GetDatabaseBackupOptions404JSONResponse Error
+
+func (response GetDatabaseBackupOptions404JSONResponse) VisitGetDatabaseBackupOptionsResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type GetDatabaseBackupOptions500JSONResponse struct{ InternalJSONResponse }
+
+func (response GetDatabaseBackupOptions500JSONResponse) VisitGetDatabaseBackupOptionsResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PutDatabaseBackupOptionsRequestObject struct {
+	Id   int64 `json:"id"`
+	Body *PutDatabaseBackupOptionsJSONRequestBody
+}
+
+type PutDatabaseBackupOptionsResponseObject interface {
+	VisitPutDatabaseBackupOptionsResponse(w http.ResponseWriter) error
+}
+
+type PutDatabaseBackupOptions200JSONResponse DatabaseBackupOptions
+
+func (response PutDatabaseBackupOptions200JSONResponse) VisitPutDatabaseBackupOptionsResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PutDatabaseBackupOptions400JSONResponse Error
+
+func (response PutDatabaseBackupOptions400JSONResponse) VisitPutDatabaseBackupOptionsResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PutDatabaseBackupOptions404JSONResponse Error
+
+func (response PutDatabaseBackupOptions404JSONResponse) VisitPutDatabaseBackupOptionsResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PutDatabaseBackupOptions500JSONResponse struct{ InternalJSONResponse }
+
+func (response PutDatabaseBackupOptions500JSONResponse) VisitPutDatabaseBackupOptionsResponse(w http.ResponseWriter) error {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(500)
 
@@ -4191,6 +4432,66 @@ func (response GetTaskDownloadURL500JSONResponse) VisitGetTaskDownloadURLRespons
 	return json.NewEncoder(w).Encode(response)
 }
 
+type DownloadTaskGlobalsRequestObject struct {
+	Id int64 `json:"id"`
+}
+
+type DownloadTaskGlobalsResponseObject interface {
+	VisitDownloadTaskGlobalsResponse(w http.ResponseWriter) error
+}
+
+type DownloadTaskGlobals200ResponseHeaders struct {
+	ContentDisposition string
+}
+
+type DownloadTaskGlobals200ApplicationoctetStreamResponse struct {
+	Body          io.Reader
+	Headers       DownloadTaskGlobals200ResponseHeaders
+	ContentLength int64
+}
+
+func (response DownloadTaskGlobals200ApplicationoctetStreamResponse) VisitDownloadTaskGlobalsResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/octet-stream")
+	if response.ContentLength != 0 {
+		w.Header().Set("Content-Length", fmt.Sprint(response.ContentLength))
+	}
+	w.Header().Set("Content-Disposition", fmt.Sprint(response.Headers.ContentDisposition))
+	w.WriteHeader(200)
+
+	if closer, ok := response.Body.(io.ReadCloser); ok {
+		defer closer.Close()
+	}
+	_, err := io.Copy(w, response.Body)
+	return err
+}
+
+type DownloadTaskGlobals404JSONResponse Error
+
+func (response DownloadTaskGlobals404JSONResponse) VisitDownloadTaskGlobalsResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type DownloadTaskGlobals409JSONResponse Error
+
+func (response DownloadTaskGlobals409JSONResponse) VisitDownloadTaskGlobalsResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type DownloadTaskGlobals500JSONResponse struct{ InternalJSONResponse }
+
+func (response DownloadTaskGlobals500JSONResponse) VisitDownloadTaskGlobalsResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
 type DownloadRecoveryKitRequestObject struct {
 	Id int64 `json:"id"`
 }
@@ -4665,6 +4966,12 @@ type StrictServerInterface interface {
 	// One database with its latest job summary.
 	// (GET /databases/{id})
 	GetDatabase(ctx context.Context, request GetDatabaseRequestObject) (GetDatabaseResponseObject, error)
+	// Per-database pg_dump filtering, companion globals export, and parallel dump/restore options.
+	// (GET /databases/{id}/backup-options)
+	GetDatabaseBackupOptions(ctx context.Context, request GetDatabaseBackupOptionsRequestObject) (GetDatabaseBackupOptionsResponseObject, error)
+	// Update per-database pg_dump filtering, companion globals export, and parallel dump/restore options.
+	// (PUT /databases/{id}/backup-options)
+	PutDatabaseBackupOptions(ctx context.Context, request PutDatabaseBackupOptionsRequestObject) (PutDatabaseBackupOptionsResponseObject, error)
 	// Enqueue a backup job for this database (returns immediately).
 	// (POST /databases/{id}/backups)
 	TriggerBackup(ctx context.Context, request TriggerBackupRequestObject) (TriggerBackupResponseObject, error)
@@ -4740,6 +5047,9 @@ type StrictServerInterface interface {
 	// Presigned GET URL for a remotely committed backup (15 min).
 	// (GET /tasks/{id}/download-url)
 	GetTaskDownloadURL(ctx context.Context, request GetTaskDownloadURLRequestObject) (GetTaskDownloadURLResponseObject, error)
+	// Stream the optional companion cluster globals ciphertext (pg_dumpall --globals-only, age-encrypted).
+	// (GET /tasks/{id}/globals)
+	DownloadTaskGlobals(ctx context.Context, request DownloadTaskGlobalsRequestObject) (DownloadTaskGlobalsResponseObject, error)
 	// Stream the generated restore.sh recovery kit for this backup.
 	// (GET /tasks/{id}/recovery-kit)
 	DownloadRecoveryKit(ctx context.Context, request DownloadRecoveryKitRequestObject) (DownloadRecoveryKitResponseObject, error)
@@ -5071,6 +5381,65 @@ func (sh *strictHandler) GetDatabase(w http.ResponseWriter, r *http.Request, id 
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetDatabaseResponseObject); ok {
 		if err := validResponse.VisitGetDatabaseResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetDatabaseBackupOptions operation middleware
+func (sh *strictHandler) GetDatabaseBackupOptions(w http.ResponseWriter, r *http.Request, id int64) {
+	var request GetDatabaseBackupOptionsRequestObject
+
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetDatabaseBackupOptions(ctx, request.(GetDatabaseBackupOptionsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetDatabaseBackupOptions")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetDatabaseBackupOptionsResponseObject); ok {
+		if err := validResponse.VisitGetDatabaseBackupOptionsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PutDatabaseBackupOptions operation middleware
+func (sh *strictHandler) PutDatabaseBackupOptions(w http.ResponseWriter, r *http.Request, id int64) {
+	var request PutDatabaseBackupOptionsRequestObject
+
+	request.Id = id
+
+	var body PutDatabaseBackupOptionsJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.PutDatabaseBackupOptions(ctx, request.(PutDatabaseBackupOptionsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutDatabaseBackupOptions")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PutDatabaseBackupOptionsResponseObject); ok {
+		if err := validResponse.VisitPutDatabaseBackupOptionsResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -5745,6 +6114,32 @@ func (sh *strictHandler) GetTaskDownloadURL(w http.ResponseWriter, r *http.Reque
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetTaskDownloadURLResponseObject); ok {
 		if err := validResponse.VisitGetTaskDownloadURLResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DownloadTaskGlobals operation middleware
+func (sh *strictHandler) DownloadTaskGlobals(w http.ResponseWriter, r *http.Request, id int64) {
+	var request DownloadTaskGlobalsRequestObject
+
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.DownloadTaskGlobals(ctx, request.(DownloadTaskGlobalsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DownloadTaskGlobals")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DownloadTaskGlobalsResponseObject); ok {
+		if err := validResponse.VisitDownloadTaskGlobalsResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

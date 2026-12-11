@@ -13,27 +13,85 @@ import (
 	"syscall"
 )
 
-// Layout (under <DataDir>/staging):
+// Layout (under <DataDir>):
 //
-//	backup-job<id>.dump.age(.inprogress)   committed / in-flight artifacts
-//	job-creds-*/                            per-job PGPASSFILE dirs (removed on exit)
+//	staging/backup-job<id>.dump.age(.inprogress)        custom-format artifacts
+//	staging/backup-job<id>.dir.tar.age(.inprogress)     parallel directory-tar artifacts
+//	staging/backup-job<id>.globals.sql.age(.inprogress) companion globals artifacts
+//	staging/job-creds-*/                                per-job PGPASSFILE dirs
+//	dumpwork/job-dumpdir-*/                             ephemeral plaintext pg_dump -Fd dirs
 type Staging struct {
-	Dir string
+	Dir         string
+	DumpWorkDir string
 }
 
 func New(dataDir string) *Staging {
-	return &Staging{Dir: filepath.Join(dataDir, "staging")}
+	return &Staging{
+		Dir:         filepath.Join(dataDir, "staging"),
+		DumpWorkDir: filepath.Join(dataDir, "dumpwork"),
+	}
 }
 
 func (s *Staging) Ensure() error {
 	return os.MkdirAll(s.Dir, 0o700)
 }
 
-var artifactRe = regexp.MustCompile(`^backup-job(\d+)\.dump\.age$`)
+// EnsureDumpWork creates the sibling plaintext work directory used only for
+// parallel pg_dump -Fd jobs (kept outside Staging.Dir so ciphertext quota
+// calculations never count ephemeral plaintext directory files).
+func (s *Staging) EnsureDumpWork() error {
+	if s.DumpWorkDir == "" {
+		return nil
+	}
+	return os.MkdirAll(s.DumpWorkDir, 0o700)
+}
 
-// ArtifactPath is the committed artifact path for a job.
+var artifactRe = regexp.MustCompile(`^backup-job(\d+)\.(dump\.age|dir\.tar\.age|globals\.sql\.age)$`)
+
+// ArtifactPath is the committed custom-format artifact path for a job.
 func (s *Staging) ArtifactPath(jobID int64) string {
+	return s.ArtifactPathForFormat(jobID, "custom")
+}
+
+// ArtifactPathForFormat returns the committed ciphertext path for a job.
+func (s *Staging) ArtifactPathForFormat(jobID int64, archiveFormat string) string {
+	if archiveFormat == "directory_tar" {
+		return filepath.Join(s.Dir, fmt.Sprintf("backup-job%d.dir.tar.age", jobID))
+	}
 	return filepath.Join(s.Dir, fmt.Sprintf("backup-job%d.dump.age", jobID))
+}
+
+// GlobalsPath is the committed companion globals ciphertext path for a job.
+func (s *Staging) GlobalsPath(jobID int64) string {
+	return filepath.Join(s.Dir, fmt.Sprintf("backup-job%d.globals.sql.age", jobID))
+}
+
+// CleanDumpWork removes any leftover job-dumpdir-* directories under DumpWorkDir.
+func (s *Staging) CleanDumpWork() (removed []string, err error) {
+	if s.DumpWorkDir == "" {
+		return nil, nil
+	}
+	entries, rerr := os.ReadDir(s.DumpWorkDir)
+	if rerr != nil {
+		if os.IsNotExist(rerr) {
+			return nil, nil
+		}
+		return nil, rerr
+	}
+	var errs []error
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasPrefix(name, "job-dumpdir-") {
+			continue
+		}
+		full := filepath.Join(s.DumpWorkDir, name)
+		if derr := os.RemoveAll(full); derr != nil {
+			errs = append(errs, fmt.Errorf("remove dumpwork %s: %w", name, derr))
+			continue
+		}
+		removed = append(removed, filepath.Join("dumpwork", name))
+	}
+	return removed, errors.Join(errs...)
 }
 
 // InProgressPath is the temp path used while a dump runs.
@@ -90,6 +148,12 @@ func (s *Staging) OrphanCleanupStartup() (removed []string, err error) {
 			// Committed artifact of some job — retention's business, not
 			// orphan cleanup's (Phase 3).
 		}
+	}
+	if dwRemoved, dwErr := s.CleanDumpWork(); dwErr != nil {
+		errs = append(errs, dwErr)
+		removed = append(removed, dwRemoved...)
+	} else {
+		removed = append(removed, dwRemoved...)
 	}
 	return removed, errors.Join(errs...)
 }

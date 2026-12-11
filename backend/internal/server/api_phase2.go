@@ -120,6 +120,10 @@ func (a *apiService) CreateDatabase(ctx context.Context, request api.CreateDatab
 		return api.CreateDatabase400JSONResponse{Code: "invalid_request", Message: i18n.T(ctx, "envTag must be at most 64 printable characters", "envTag 最多 64 个可见字符")}, nil
 	}
 
+	if len(body.ConnectionUri) > 2048 {
+		return api.CreateDatabase400JSONResponse{Code: "invalid_request",
+			Message: i18n.T(ctx, "connectionUri must be at most 2048 bytes", "connectionUri 长度不能超过 2048 字节")}, nil
+	}
 	ci, err := pgclient.ParseURI(body.ConnectionUri)
 	if err != nil {
 		// Deliberately FIXED-TEXT: url.Error and friends embed the full URI
@@ -173,14 +177,17 @@ func (a *apiService) CreateDatabase(ctx context.Context, request api.CreateDatab
 		a.srv.log.Error("get database after create", "id", id, "err", err)
 		return api.CreateDatabase500JSONResponse{InternalJSONResponse: internalBody(ctx)}, nil
 	}
-	// Surface the pooled-endpoint warning at registration time (P2-01): the
-	// wizard moment is where the user can still pick the direct endpoint.
+	// Surface the pooled-endpoint warning at registration time (P2-01): check
+	// all endpoints in a multi-host URI so a pooled secondary is never missed.
 	lang := i18n.FromContext(ctx)
 	out := a.dbToAPI(d, lang)
-	if hint := platformpkg.PoolingHint(ci.Host, ci.Port); !hint.Empty() {
-		text := hint.T(lang)
-		out.PoolingWarning = &text
-		a.srv.log.Warn("pooled endpoint registered", "id", id, "hint", hint.En)
+	for _, ep := range ci.AllHosts() {
+		if hint := platformpkg.PoolingHint(ep.Host, ep.Port); !hint.Empty() {
+			text := hint.T(lang)
+			out.PoolingWarning = &text
+			a.srv.log.Warn("pooled endpoint registered", "id", id, "host", ep.Host, "hint", hint.En)
+			break
+		}
 	}
 	return api.CreateDatabase201JSONResponse(out), nil
 }
@@ -448,6 +455,10 @@ func verifyReportToAPI(r *verifier.VerifyReport) api.VerifyReport {
 		cs := append([]string(nil), r.ChecksSkipped...)
 		out.ChecksSkipped = &cs
 	}
+	if len(r.ExcludedDataTables) > 0 {
+		ed := append([]string(nil), r.ExcludedDataTables...)
+		out.ExcludedDataTables = &ed
+	}
 	return out
 }
 
@@ -568,6 +579,16 @@ func taskToAPI(t *jobs.Task, lang i18n.Lang) api.Task {
 	out.HasVerifyReport = &hvr
 	hrk := t.HasRecoveryKit
 	out.HasRecoveryKit = &hrk
+	if t.ArchiveFormat != "" {
+		af := api.TaskArchiveFormat(t.ArchiveFormat)
+		out.ArchiveFormat = &af
+	}
+	if t.DumpJobs > 0 {
+		dj := t.DumpJobs
+		out.DumpJobs = &dj
+	}
+	hg := t.HasGlobals
+	out.HasGlobals = &hg
 	if t.RemoteState != "" {
 		rs := api.TaskRemoteState(t.RemoteState)
 		out.RemoteState = &rs

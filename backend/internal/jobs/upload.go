@@ -49,16 +49,31 @@ func (r *Runner) uploadAndCommitRemote(ctx context.Context, jobID, dbID int64, r
 		return fmt.Errorf("resolve backup uuid: %w", err)
 	}
 	destCfg := dest.StorageConfig()
-	objKey := destCfg.BackupKey(uid)
+	objKey := destCfg.BackupKeyForFormat(uid, result.archiveFormat)
 	manKey := destCfg.ManifestKey(uid)
+	globalsKey := ""
+	if result.globalsPath != "" {
+		if _, serr := os.Stat(result.globalsPath); serr != nil {
+			// Companion globals are optional: if the local file disappeared
+			// before a resumed upload, drop the stale globals reference rather
+			// than failing the primary database backup (Pi-2 P2-2).
+			r.log.Warn("companion globals missing on disk before upload; committing primary backup without globals",
+				"job", jobID, "path", result.globalsPath, "err", serr)
+			_, _ = r.authDB.Exec(`
+				UPDATE jobs SET globals_path = '', globals_sha256 = '', globals_size = 0, remote_globals_key = ''
+				WHERE id = ?`, jobID)
+		} else {
+			globalsKey = destCfg.GlobalsKey(uid)
+		}
+	}
 
 	// INTENT before any side effect (protocol C): a crash after this point
 	// leaves a traceable 'uploading' state; a crash before it leaves a
 	// purely local backup.
 	if _, err := r.authDB.Exec(`
 		UPDATE jobs SET destination_id = ?, remote_state = 'uploading',
-		  remote_object_key = ?, remote_manifest_key = ?
-		WHERE id = ?`, dest.ID, objKey, manKey, jobID); err != nil {
+		  remote_object_key = ?, remote_manifest_key = ?, remote_globals_key = ?
+		WHERE id = ?`, dest.ID, objKey, manKey, globalsKey, jobID); err != nil {
 		return fmt.Errorf("record upload intent: %w", err)
 	}
 	if ctx.Err() != nil {
@@ -114,6 +129,49 @@ func (r *Runner) uploadAndCommitRemote(ctx context.Context, jobID, dbID int64, r
 			}
 		}
 		return vErr
+	}
+
+	// Upload & verify optional companion globals ciphertext BEFORE publishing
+	// the remote manifest commit mark (ciphertext -> globals -> manifest).
+	if globalsKey != "" {
+		var gErr error
+		for attempt := 1; attempt <= uploadAttempts; attempt++ {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			gf, oerr := os.Open(result.globalsPath)
+			if oerr != nil {
+				return fmt.Errorf("open staged globals for upload: %w", oerr)
+			}
+			upErr := backend.Put(ctx, globalsKey, gf, result.globalsSize)
+			gf.Close()
+			if upErr == nil {
+				gErr = nil
+				break
+			}
+			gErr = upErr
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if attempt < uploadAttempts {
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(time.Duration(1<<(attempt-1)) * time.Second):
+				}
+			}
+		}
+		if gErr != nil {
+			return fmt.Errorf("upload companion globals: %w", gErr)
+		}
+		if vErr := verifyRemote(ctx, backend, globalsKey, result.globalsSHA256, result.globalsSize); vErr != nil {
+			if errors.Is(vErr, errVerifyMismatch) {
+				if dErr := backend.Delete(ctx, globalsKey); dErr != nil {
+					return fmt.Errorf("%w; ALSO failed to delete corrupt remote globals %s: %w", vErr, globalsKey, dErr)
+				}
+			}
+			return fmt.Errorf("verify companion globals: %w", vErr)
+		}
 	}
 
 	// Publish the remote manifest — the REMOTE COMMIT MARK (protocol C),
@@ -208,9 +266,13 @@ func (r *Runner) jobUUID(ctx context.Context, jobID int64) (string, error) {
 
 // uploadedArtifact carries the local-commit facts the upload phase needs.
 type uploadedArtifact struct {
+	archiveFormat string
 	artifactPath  string
 	artifactSize  int64
 	sha256Hex     string
+	globalsPath   string
+	globalsSHA256 string
+	globalsSize   int64
 	manifestPath  string
 	manifestBytes []byte
 }
@@ -229,7 +291,7 @@ func (r *Runner) runRemoteRetention(ctx context.Context, dest *Destination, back
 	}
 
 	rows, err := r.authDB.QueryContext(ctx, `
-		SELECT id, remote_object_key, remote_manifest_key,
+		SELECT id, remote_object_key, remote_manifest_key, COALESCE(remote_globals_key,''),
 		       COALESCE(uploaded_at, finished_at, created_at), COALESCE(verify_status,'')
 		FROM jobs
 		WHERE database_id = ? AND destination_id = ? AND status = 'succeeded' AND remote_state = 'committed'
@@ -242,6 +304,7 @@ func (r *Runner) runRemoteRetention(ctx context.Context, dest *Destination, back
 		id          int64
 		objKey      string
 		manKey      string
+		globalsKey  string
 		at          int64
 		verifyState string
 	}
@@ -249,7 +312,7 @@ func (r *Runner) runRemoteRetention(ctx context.Context, dest *Destination, back
 	var partialDeletes []candidate
 	for rows.Next() {
 		var c candidate
-		if err := rows.Scan(&c.id, &c.objKey, &c.manKey, &c.at, &c.verifyState); err != nil {
+		if err := rows.Scan(&c.id, &c.objKey, &c.manKey, &c.globalsKey, &c.at, &c.verifyState); err != nil {
 			rows.Close() //nolint:sqlclosecheck // rows are fully consumed and closed BEFORE the write loop (round-2 P2-02): holding a read cursor across writes is the hazard this rule misses
 			r.log.Error("retention scan failed", "database", dbID, "err", err)
 			return
@@ -271,7 +334,7 @@ func (r *Runner) runRemoteRetention(ctx context.Context, dest *Destination, back
 	}
 
 	for _, p := range partialDeletes {
-		r.deleteRemoteBackup(ctx, backend, dest.ID, p.id, p.objKey, p.manKey)
+		r.deleteRemoteBackup(ctx, backend, dest.ID, p.id, p.objKey, p.manKey, p.globalsKey)
 	}
 
 	// The ANCHOR (newest committed backup for this database+destination) is
@@ -301,7 +364,7 @@ func (r *Runner) runRemoteRetention(ctx context.Context, dest *Destination, back
 		if !tooMany && !tooOld {
 			continue
 		}
-		r.deleteRemoteBackup(ctx, backend, dest.ID, c.id, c.objKey, c.manKey)
+		r.deleteRemoteBackup(ctx, backend, dest.ID, c.id, c.objKey, c.manKey, c.globalsKey)
 	}
 }
 
@@ -316,15 +379,14 @@ const verifierStatusVerified = "verified"
 // artifact a verification is reading or about to read (queued) are SKIPPED:
 // deleting the local ciphertext/manifest under a verification destroys its
 // input (round-2 P1-09 gap 3).
-func (r *Runner) deleteRemoteBackup(ctx context.Context, backend storage.Backend, destID, jobID int64, objKey, manKey string) {
+func (r *Runner) deleteRemoteBackup(ctx context.Context, backend storage.Backend, destID, jobID int64, objKey, manKey, globalsKey string) {
 	if r.verifyBusy(jobID) {
 		r.log.Info("retention skipped: verification holds this job's artifact lease", "job", jobID)
 		return
 	}
-	// Delete the remote commit mark (manifest) FIRST so a partial failure
-	// never leaves a committed manifest pointing at a deleted ciphertext.
-	// If the manifest is gone and deleting the ciphertext fails, clear
-	// remote_manifest_key honestly while keeping remote_object_key for retry.
+	// Delete order: manifest -> globals -> ciphertext.
+	// Deleting the remote commit mark (manifest) FIRST ensures a partial
+	// failure never leaves a committed manifest pointing at missing objects.
 	if manKey != "" {
 		if err := r.deleteWithRetry(ctx, backend, manKey); err != nil {
 			r.log.Error("retention delete manifest failed; job stays committed for retry",
@@ -332,11 +394,23 @@ func (r *Runner) deleteRemoteBackup(ctx context.Context, backend storage.Backend
 			return
 		}
 	}
-	if objKey != "" {
-		if err := r.deleteWithRetry(ctx, backend, objKey); err != nil {
+	if globalsKey != "" {
+		if err := r.deleteWithRetry(ctx, backend, globalsKey); err != nil {
 			if manKey != "" {
 				if _, uerr := r.authDB.Exec(`UPDATE jobs SET remote_manifest_key = '' WHERE id = ?`, jobID); uerr != nil {
 					r.log.Error("retention clear removed manifest key failed", "job", jobID, "err", uerr)
+				}
+			}
+			r.log.Error("retention delete globals failed; job stays committed for retry",
+				"job", jobID, "key", globalsKey, "err", err)
+			return
+		}
+	}
+	if objKey != "" {
+		if err := r.deleteWithRetry(ctx, backend, objKey); err != nil {
+			if manKey != "" || globalsKey != "" {
+				if _, uerr := r.authDB.Exec(`UPDATE jobs SET remote_manifest_key = '', remote_globals_key = '' WHERE id = ?`, jobID); uerr != nil {
+					r.log.Error("retention clear removed manifest/globals keys failed", "job", jobID, "err", uerr)
 				}
 			}
 			r.log.Error("retention delete ciphertext failed; job stays committed for retry",
@@ -347,11 +421,11 @@ func (r *Runner) deleteRemoteBackup(ctx context.Context, backend storage.Backend
 	// Remote objects are gone; drop the local staged copies too (the kit is
 	// removed with them — without the backup it describes it is dead weight;
 	// its reference is cleared in the same update).
-	var artifactPath, manifestPath, kitPath string
+	var artifactPath, manifestPath, kitPath, globalsPath string
 	if err := r.authDB.QueryRow(
-		`SELECT artifact_path, manifest_path, COALESCE(recovery_kit_path,'') FROM jobs WHERE id = ?`, jobID).
-		Scan(&artifactPath, &manifestPath, &kitPath); err == nil {
-		for _, p := range []string{artifactPath, manifestPath, kitPath} {
+		`SELECT artifact_path, manifest_path, COALESCE(recovery_kit_path,''), COALESCE(globals_path,'') FROM jobs WHERE id = ?`, jobID).
+		Scan(&artifactPath, &manifestPath, &kitPath, &globalsPath); err == nil {
+		for _, p := range []string{artifactPath, manifestPath, kitPath, globalsPath} {
 			if p != "" && strings.HasPrefix(p, r.stagingDir+string(os.PathSeparator)) {
 				if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
 					r.log.Error("retention local cleanup failed", "job", jobID, "path", p, "err", err)
@@ -362,7 +436,8 @@ func (r *Runner) deleteRemoteBackup(ctx context.Context, backend storage.Backend
 	if _, err := r.authDB.Exec(`
 		UPDATE jobs SET remote_state = 'deleted',
 		  artifact_path = '', manifest_path = '', recovery_kit_path = '',
-		  remote_object_key = '', remote_manifest_key = ''
+		  globals_path = '', globals_sha256 = '', globals_size = 0,
+		  remote_object_key = '', remote_manifest_key = '', remote_globals_key = ''
 		WHERE id = ? AND remote_state = 'committed'`, jobID); err != nil {
 		r.log.Error("retention state update failed", "job", jobID, "err", err)
 		return
@@ -418,7 +493,7 @@ func (r *Runner) PruneExpiredArtifacts(ctx context.Context) {
 	}
 	cutoff := time.Now().Add(-r.failedArtifactTTL).Unix()
 	rows, err := r.authDB.QueryContext(ctx, `
-		SELECT id, artifact_path, manifest_path FROM jobs
+		SELECT id, artifact_path, manifest_path, COALESCE(globals_path,''), COALESCE(recovery_kit_path,'') FROM jobs
 		WHERE artifact_state IN ('committed','committed_no_manifest') AND artifact_path != ''
 		  AND status IN ('failed','canceled','interrupted')
 		  AND finished_at IS NOT NULL AND finished_at < ?`, cutoff)
@@ -427,13 +502,13 @@ func (r *Runner) PruneExpiredArtifacts(ctx context.Context) {
 		return
 	}
 	type reclaim struct {
-		id                 int64
-		artifact, manifest string
+		id                               int64
+		artifact, manifest, globals, kit string
 	}
 	var list []reclaim
 	for rows.Next() {
 		var rc reclaim
-		if err := rows.Scan(&rc.id, &rc.artifact, &rc.manifest); err != nil {
+		if err := rows.Scan(&rc.id, &rc.artifact, &rc.manifest, &rc.globals, &rc.kit); err != nil {
 			r.log.Error("expired-artifact sweep scan", "err", err)
 			rows.Close() //nolint:sqlclosecheck // rows are fully consumed and closed BEFORE the write loop (round-2 P2-02): holding a read cursor across writes is the hazard this rule misses
 			return
@@ -453,7 +528,7 @@ func (r *Runner) PruneExpiredArtifacts(ctx context.Context) {
 		// retryable on the next sweep instead of leaking the bytes forever
 		// (quality review Q2).
 		allGone := true
-		for _, path := range []string{rc.artifact, rc.manifest} {
+		for _, path := range []string{rc.artifact, rc.manifest, rc.globals, rc.kit} {
 			if path == "" {
 				continue
 			}
@@ -470,7 +545,9 @@ func (r *Runner) PruneExpiredArtifacts(ctx context.Context) {
 		}
 		if _, err := r.authDB.ExecContext(ctx, `
 			UPDATE jobs SET artifact_path = '', artifact_sha256 = '', artifact_size = 0,
-			  manifest_path = '', artifact_state = ''
+			  manifest_path = '', recovery_kit_path = '',
+			  globals_path = '', globals_sha256 = '', globals_size = 0,
+			  artifact_state = ''
 			WHERE id = ? AND status IN ('failed','canceled','interrupted')`, rc.id); err != nil {
 			r.log.Error("expired-artifact clear", "job", rc.id, "err", err)
 		} else {
@@ -488,7 +565,7 @@ func (r *Runner) PruneExpiredArtifacts(ctx context.Context) {
 // always protected, and anything remotely committed stays downloadable.
 func (r *Runner) pruneLocalArtifacts(ctx context.Context, dbID int64, keep int) {
 	rows, err := r.authDB.QueryContext(ctx, `
-		SELECT id, artifact_path, manifest_path, remote_state, COALESCE(verify_status,'')
+		SELECT id, artifact_path, manifest_path, COALESCE(globals_path,''), remote_state, COALESCE(verify_status,'')
 		FROM jobs
 		WHERE database_id = ? AND status = 'succeeded'
 		ORDER BY id DESC`, dbID)
@@ -497,15 +574,15 @@ func (r *Runner) pruneLocalArtifacts(ctx context.Context, dbID int64, keep int) 
 		return
 	}
 	type job struct {
-		id                 int64
-		artifact, manifest string
-		remoteState        string
-		verifyState        string
+		id                          int64
+		artifact, manifest, globals string
+		remoteState                 string
+		verifyState                 string
 	}
 	var succeeded []job
 	for rows.Next() {
 		var j job
-		if err := rows.Scan(&j.id, &j.artifact, &j.manifest, &j.remoteState, &j.verifyState); err != nil {
+		if err := rows.Scan(&j.id, &j.artifact, &j.manifest, &j.globals, &j.remoteState, &j.verifyState); err != nil {
 			rows.Close() //nolint:sqlclosecheck // rows are fully consumed and closed BEFORE the write loop (round-2 P2-02): holding a read cursor across writes is the hazard this rule misses
 			return
 		}
@@ -538,7 +615,7 @@ func (r *Runner) pruneLocalArtifacts(ctx context.Context, dbID int64, keep int) 
 			continue // a queued or in-flight verification needs this artifact
 		}
 		allGone := true
-		for _, p := range []string{j.artifact, j.manifest} {
+		for _, p := range []string{j.artifact, j.manifest, j.globals} {
 			if p == "" || !strings.HasPrefix(p, r.stagingDir+string(os.PathSeparator)) {
 				continue
 			}
@@ -551,7 +628,7 @@ func (r *Runner) pruneLocalArtifacts(ctx context.Context, dbID int64, keep int) 
 			continue
 		}
 		if _, err := r.authDB.Exec(`
-			UPDATE jobs SET artifact_path = '', manifest_path = ''
+			UPDATE jobs SET artifact_path = '', manifest_path = '', globals_path = ''
 			WHERE id = ? AND status = 'succeeded'`, j.id); err != nil {
 			r.log.Error("local prune state update failed", "job", j.id, "err", err)
 		}

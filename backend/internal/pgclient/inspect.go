@@ -2,7 +2,11 @@ package pgclient
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // TestResult carries what the kernel needs from a successful connection test.
@@ -36,7 +40,41 @@ func Test(ctx context.Context, c *ConnInfo) (*TestResult, error) {
 	return &TestResult{ServerVersion: version, ServerMajor: major}, nil
 }
 
-// Extension and Dependencies are manifest (protocol E) payloads. The role
+// FilterOptions configures optional schema and table-data filtering during
+// backup pre-flight inspection. All identifiers are assumed pre-validated as
+// lowercase unquoted PostgreSQL names.
+type FilterOptions struct {
+	IncludeSchemas   []string
+	ExcludeSchemas   []string
+	ExcludeTableData []string
+}
+
+// HasSchemaFilters reports whether schema inclusion or exclusion is active.
+func (f FilterOptions) HasSchemaFilters() bool {
+	return len(f.IncludeSchemas) > 0 || len(f.ExcludeSchemas) > 0
+}
+
+// IsSuperuser probes whether the connected PostgreSQL role has SUPERUSER
+// privilege (used to decide whether pg_dumpall --globals-only can export role
+// password hashes or must pass --no-role-passwords).
+func IsSuperuser(ctx context.Context, c *ConnInfo) (bool, error) {
+	cfg, err := pgxConfig(c)
+	if err != nil {
+		return false, err
+	}
+	conn, err := pgxConnect(ctx, cfg)
+	if err != nil {
+		return false, ClassifyError(err)
+	}
+	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+
+	var super bool
+	if err := conn.QueryRow(ctx, `SELECT COALESCE(rolsuper, false) FROM pg_roles WHERE rolname = current_user`).Scan(&super); err != nil {
+		return false, ClassifyError(err)
+	}
+	return super, nil
+}
+
 // query covers relationship owners, routine owners, schema owners, ACL
 // grantees and default-ACL references — a fresh cluster needs all of these
 // roles to exist before pg_restore (round-1 review P1-10).
@@ -70,11 +108,14 @@ type Dependencies struct {
 	HasLargeObjects  bool        `json:"hasLargeObjects"`
 	HasForeignTables bool        `json:"hasForeignTables"`
 	ServerEncoding   string      `json:"serverEncoding"`
-	// TableCount is the number of user tables at dump time. It is the
-	// expected-object-set baseline restore verification compares against
-	// (phase-5 review P1-08): a restore that completes without error but
-	// loses tables must NOT be reported as verified.
+	// TableCount is the number of user tables at dump time (after applying any
+	// configured schema filters). It is the expected-object-set baseline restore
+	// verification compares against (phase-5 review P1-08): a restore that
+	// completes without error but loses tables must NOT be reported as verified.
 	TableCount int64 `json:"tableCount"`
+	// UnfilteredTableCount records the total user-table count before schema
+	// filtering (equals TableCount when no schema filters are active).
+	UnfilteredTableCount int64 `json:"unfilteredTableCount,omitempty"`
 	// TableStats holds catalog-only per-table baselines (non-system, non-extension
 	// tables of relkind 'r'/'p'), capped at MaxManifestTables. Collected before
 	// pg_dump starts (not in the pg_dump MVCC snapshot).
@@ -98,6 +139,20 @@ type Dependencies struct {
 // CollectDependencies gathers the restore-relevant facts recorded in the
 // manifest (dev-plan P2 task 6, protocol E).
 func CollectDependencies(ctx context.Context, c *ConnInfo) (*Dependencies, error) {
+	return CollectDependenciesWithFilter(ctx, c, FilterOptions{})
+}
+
+// CollectDependenciesWithFilter gathers restore-relevant facts and enforces
+// fail-closed pre-dump assertions for configured schema/table-data filters:
+//   - Every includeSchemas / excludeSchemas entry must exist (to_regnamespace).
+//   - Every excludeTableData entry must exist and must NOT be a partitioned
+//     parent (relkind='p'), because pg_dump --exclude-table-data does not
+//     cascade to child partitions (Pi Review P1-7).
+//   - When includeSchemas is set, objects in those schemas must not depend on
+//     extensions installed in excluded non-system schemas (Pi Review P1-6).
+//   - If schema filters match 0 tables in a non-empty database, fail closed so
+//     a typo can never produce a "verified empty backup" (Pi Review P0-2).
+func CollectDependenciesWithFilter(ctx context.Context, c *ConnInfo, filter FilterOptions) (*Dependencies, error) {
 	cfg, err := pgxConfig(c)
 	if err != nil {
 		return nil, err
@@ -108,6 +163,111 @@ func CollectDependencies(ctx context.Context, c *ConnInfo) (*Dependencies, error
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
 
+	// Pre-flight filter assertions (fail-closed before pg_dump starts).
+	for _, s := range filter.IncludeSchemas {
+		var exists bool
+		if err := conn.QueryRow(ctx, `SELECT to_regnamespace($1) IS NOT NULL`, s).Scan(&exists); err != nil {
+			return nil, ClassifyError(err)
+		}
+		if !exists {
+			return nil, &Classified{Class: ClassUnknown,
+				Err: fmt.Errorf("includeSchemas: schema %q does not exist in database %q", s, c.DBName)}
+		}
+	}
+	for _, s := range filter.ExcludeSchemas {
+		var exists bool
+		if err := conn.QueryRow(ctx, `SELECT to_regnamespace($1) IS NOT NULL`, s).Scan(&exists); err != nil {
+			return nil, ClassifyError(err)
+		}
+		if !exists {
+			return nil, &Classified{Class: ClassUnknown,
+				Err: fmt.Errorf("excludeSchemas: schema %q does not exist in database %q", s, c.DBName)}
+		}
+	}
+	for _, rel := range filter.ExcludeTableData {
+		dot := strings.IndexByte(rel, '.')
+		if dot <= 0 || dot >= len(rel)-1 {
+			return nil, &Classified{Class: ClassUnknown,
+				Err: fmt.Errorf("excludeTableData: invalid schema.table %q", rel)}
+		}
+		sch, tbl := rel[:dot], rel[dot+1:]
+		var relkind string
+		err := conn.QueryRow(ctx, `
+			SELECT c.relkind::text
+			FROM pg_class c
+			JOIN pg_namespace n ON n.oid = c.relnamespace
+			WHERE n.nspname = $1 AND c.relname = $2`, sch, tbl).Scan(&relkind)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, &Classified{Class: ClassUnknown,
+				Err: fmt.Errorf("excludeTableData: table %q does not exist in database %q", rel, c.DBName)}
+		}
+		if err != nil {
+			return nil, ClassifyError(err)
+		}
+		if relkind == "p" {
+			return nil, &Classified{Class: ClassUnknown,
+				Err: fmt.Errorf("excludeTableData: %q is a partitioned parent table (relkind='p'); pg_dump --exclude-table-data does not cascade to child partitions — specify concrete leaf partition tables or use excludeSchemas instead", rel)}
+		}
+	}
+	if len(filter.IncludeSchemas) > 0 {
+		depRows, derr := conn.Query(ctx, `
+			SELECT DISTINCT extn.nspname, e.extname
+			FROM pg_depend d
+			JOIN pg_depend ed
+			  ON ed.classid = d.refclassid
+			 AND ed.objid = d.refobjid
+			 AND ed.deptype = 'e'
+			 AND ed.refclassid = 'pg_extension'::regclass
+			JOIN pg_extension e ON e.oid = ed.refobjid
+			JOIN pg_namespace extn ON extn.oid = e.extnamespace
+			WHERE extn.nspname NOT IN ('pg_catalog', 'information_schema')
+			  AND NOT (extn.nspname = ANY($1::text[]))
+			  AND (
+			    (d.classid = 'pg_class'::regclass AND d.objid IN (
+			      SELECT c.oid FROM pg_class c
+			      JOIN pg_namespace n ON n.oid = c.relnamespace
+			      WHERE n.nspname = ANY($1::text[])
+			    ))
+			    OR (d.classid = 'pg_proc'::regclass AND d.objid IN (
+			      SELECT p.oid FROM pg_proc p
+			      JOIN pg_namespace n ON n.oid = p.pronamespace
+			      WHERE n.nspname = ANY($1::text[])
+			    ))
+			    OR (d.classid = 'pg_type'::regclass AND d.objid IN (
+			      SELECT t.oid FROM pg_type t
+			      JOIN pg_namespace n ON n.oid = t.typnamespace
+			      WHERE n.nspname = ANY($1::text[])
+			    ))
+			    OR (d.classid = 'pg_rewrite'::regclass AND d.objid IN (
+			      SELECT rw.oid FROM pg_rewrite rw
+			      JOIN pg_class c ON c.oid = rw.ev_class
+			      JOIN pg_namespace n ON n.oid = c.relnamespace
+			      WHERE n.nspname = ANY($1::text[])
+			    ))
+			  )
+			ORDER BY 1, 2`, filter.IncludeSchemas)
+		if derr != nil {
+			return nil, ClassifyError(derr)
+		}
+		var missing []string
+		for depRows.Next() {
+			var extSchema, extName string
+			if serr := depRows.Scan(&extSchema, &extName); serr != nil {
+				depRows.Close()
+				return nil, ClassifyError(serr)
+			}
+			missing = append(missing, fmt.Sprintf("%s (schema %q)", extName, extSchema))
+		}
+		depRows.Close()
+		if err := depRows.Err(); err != nil {
+			return nil, ClassifyError(err)
+		}
+		if len(missing) > 0 {
+			return nil, &Classified{Class: ClassUnknown,
+				Err: fmt.Errorf("includeSchemas omits extension schemas required by included objects: %s — add those schemas to includeSchemas so restores do not fail", strings.Join(missing, ", "))}
+		}
+	}
+
 	d := &Dependencies{}
 
 	if err := conn.QueryRow(ctx,
@@ -116,8 +276,28 @@ func CollectDependencies(ctx context.Context, c *ConnInfo) (*Dependencies, error
 		return nil, ClassifyError(err)
 	}
 
-	rows, err := conn.Query(ctx,
-		`SELECT extname, COALESCE(extversion,'') FROM pg_extension ORDER BY 1`)
+	var rows pgx.Rows
+	if filter.HasSchemaFilters() {
+		// pg_dump --schema / --exclude-schema only includes CREATE EXTENSION
+		// for extensions installed in selected schemas (plus built-in plpgsql
+		// in pg_catalog which is always present on target clusters). Filtering
+		// manifest extensions avoids failing restore verification over
+		// extensions belonging to excluded schemas (Codex P1-2).
+		rows, err = conn.Query(ctx, `
+			SELECT e.extname, COALESCE(e.extversion,'')
+			FROM pg_extension e
+			JOIN pg_namespace n ON n.oid = e.extnamespace
+			WHERE n.nspname = 'pg_catalog'
+			   OR (
+			     (cardinality($1::text[]) = 0 OR n.nspname = ANY($1::text[]))
+			     AND (cardinality($2::text[]) = 0 OR NOT (n.nspname = ANY($2::text[])))
+			   )
+			ORDER BY 1`,
+			nonNilSlice(filter.IncludeSchemas), nonNilSlice(filter.ExcludeSchemas))
+	} else {
+		rows, err = conn.Query(ctx,
+			`SELECT extname, COALESCE(extversion,'') FROM pg_extension ORDER BY 1`)
+	}
 	if err != nil {
 		return nil, ClassifyError(err)
 	}
@@ -145,8 +325,25 @@ func CollectDependencies(ctx context.Context, c *ConnInfo) (*Dependencies, error
 	if err := conn.QueryRow(ctx,
 		`SELECT count(*) FROM pg_tables
 		 WHERE schemaname NOT IN (`+ExcludedInternalSchemasSQL+`)`).
-		Scan(&d.TableCount); err != nil {
+		Scan(&d.UnfilteredTableCount); err != nil {
 		return nil, ClassifyError(err)
+	}
+	if filter.HasSchemaFilters() {
+		if err := conn.QueryRow(ctx,
+			`SELECT count(*) FROM pg_tables
+			 WHERE schemaname NOT IN (`+ExcludedInternalSchemasSQL+`)
+			   AND (cardinality($1::text[]) = 0 OR schemaname = ANY($1::text[]))
+			   AND (cardinality($2::text[]) = 0 OR NOT (schemaname = ANY($2::text[])))`,
+			nonNilSlice(filter.IncludeSchemas), nonNilSlice(filter.ExcludeSchemas)).
+			Scan(&d.TableCount); err != nil {
+			return nil, ClassifyError(err)
+		}
+		if d.TableCount == 0 && d.UnfilteredTableCount > 0 {
+			return nil, &Classified{Class: ClassUnknown,
+				Err: fmt.Errorf("schema filter matched 0 of %d user tables; refusing to create an empty backup", d.UnfilteredTableCount)}
+		}
+	} else {
+		d.TableCount = d.UnfilteredTableCount
 	}
 	// Physical size of the source database (best effort: a permission error
 	// here must not fail the backup; 0 = unknown).
@@ -175,6 +372,8 @@ func CollectDependencies(ctx context.Context, c *ConnInfo) (*Dependencies, error
 		WHERE n.nspname NOT IN (`+ExcludedInternalSchemasSQL+`)
 		  AND n.nspname NOT LIKE 'pg_temp_%'
 		  AND n.nspname NOT LIKE 'pg_toast_temp_%'
+		  AND (cardinality($2::text[]) = 0 OR n.nspname = ANY($2::text[]))
+		  AND (cardinality($3::text[]) = 0 OR NOT (n.nspname = ANY($3::text[])))
 		  AND c.relkind IN ('r','p')
 		  AND NOT EXISTS (
 		      SELECT 1 FROM pg_depend dep
@@ -183,7 +382,7 @@ func CollectDependencies(ctx context.Context, c *ConnInfo) (*Dependencies, error
 		        AND dep.deptype = 'e'
 		  )
 		ORDER BY COALESCE(st.n_live_tup, -1) DESC, c.reltuples DESC, n.nspname ASC, c.relname ASC
-		LIMIT $1`, MaxManifestTables+1); terr == nil {
+		LIMIT $1`, MaxManifestTables+1, nonNilSlice(filter.IncludeSchemas), nonNilSlice(filter.ExcludeSchemas)); terr == nil {
 		for tsRows.Next() {
 			var ts TableStat
 			if err := tsRows.Scan(&ts.Schema, &ts.Name, &ts.RelKind, &ts.IsPartition, &ts.EstRows, &ts.LiveTuples, &ts.SizeBytes); err != nil {
@@ -447,4 +646,11 @@ func redactKeywordValues(msg string) string {
 
 func isKeywordChar(c byte) bool {
 	return c == '_' || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+}
+
+func nonNilSlice(in []string) []string {
+	if in == nil {
+		return []string{}
+	}
+	return in
 }

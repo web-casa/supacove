@@ -323,7 +323,11 @@ func (r *Runner) fetchRemoteArtifact(ctx context.Context, jobID int64) (string, 
 		return "", fmt.Errorf("remote read %s: %w", objKey, err)
 	}
 	defer rc.Close()
-	local := filepath.Join(r.verifyFetchDir(), fmt.Sprintf("fetch-job%d.dump.age", jobID))
+	fetchExt := ".dump.age"
+	if strings.HasSuffix(objKey, ".dir.tar.age") {
+		fetchExt = ".dir.tar.age"
+	}
+	local := filepath.Join(r.verifyFetchDir(), fmt.Sprintf("fetch-job%d%s", jobID, fetchExt))
 	f, err := os.OpenFile(local, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return "", err
@@ -627,6 +631,13 @@ func (r *Runner) runVerification(lifeCtx context.Context, req verifyRequest) {
 		managedConns = conns
 	}
 
+	restoreJobs := 1
+	if dbID > 0 {
+		if opts, oerr := GetDatabaseBackupOptions(r.authDB, dbID); oerr == nil && opts.RestoreJobs >= 1 {
+			restoreJobs = opts.RestoreJobs
+		}
+	}
+
 	res := r.verifier.Verify(vCtx, verifier.Input{
 		CiphertextPath:            ciphertextPath,
 		SHA256Hex:                 sha,
@@ -649,6 +660,9 @@ func (r *Runner) runVerification(lifeCtx context.Context, req verifyRequest) {
 		VerifyMode:                verifyMode,
 		ExternalTarget:            extTarget,
 		ManagedConns:              managedConns,
+		ArchiveFormat:             m.Backup.ArchiveFormat,
+		RestoreJobs:               restoreJobs,
+		ExcludedDataTables:        m.Selection.ExcludeTableData,
 		Timeout:                   r.verifyTimeout,
 	})
 	// A run cut short by INSTANCE SHUTDOWN (not by its own timeout) is

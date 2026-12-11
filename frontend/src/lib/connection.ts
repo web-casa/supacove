@@ -19,8 +19,24 @@ export const SSL_MODES = [
 export type SslMode = (typeof SSL_MODES)[number];
 
 /** The only query parameters the backend accepts. */
-const ALLOWED_PARAMS = ["sslmode", "connect_timeout", "application_name"];
-const MAX_URI_LENGTH = 500;
+const ALLOWED_PARAMS = [
+  "sslmode",
+  "connect_timeout",
+  "application_name",
+  "channel_binding",
+  "target_session_attrs",
+];
+const CHANNEL_BINDINGS = ["prefer", "require", "disable"] as const;
+const TARGET_SESSION_ATTRS = [
+  "any",
+  "read-write",
+  "read-only",
+  "primary",
+  "standby",
+  "prefer-standby",
+] as const;
+const MAX_MULTI_HOSTS = 8;
+const MAX_URI_LENGTH = 2048;
 
 export interface ConnectionFields {
   host: string;
@@ -58,12 +74,18 @@ export interface Analysis {
   blocked: boolean;
 }
 
+interface HostPortPart {
+  host: string;
+  port: string;
+}
+
 interface Parts {
   scheme: string;
   user: string;
   password: string | null;
   host: string;
   port: string;
+  hosts: HostPortPart[];
   path: string;
   query: string;
 }
@@ -116,37 +138,59 @@ function split(raw: string): Parts | Message {
   const password = colon >= 0 ? userinfo.slice(colon + 1) : null;
   if (user === "") return { key: "conn.err.missingUser" };
 
-  let host = hostport;
-  let port = "";
-  if (hostport.startsWith("[")) {
-    const end = hostport.indexOf("]");
-    if (end < 0) return { key: "conn.err.unclosedV6" };
-    host = hostport.slice(1, end);
-    port = hostport.slice(end + 1).replace(/^:/, "");
-  } else {
-    if (hostport.includes(",")) return { key: "conn.err.multiHost" };
-    const pc = hostport.lastIndexOf(":");
-    if (pc >= 0) {
-      host = hostport.slice(0, pc);
-      port = hostport.slice(pc + 1);
-    }
+  const rawHosts = hostport.split(",");
+  if (rawHosts.length > MAX_MULTI_HOSTS) {
+    return { key: "conn.err.multiHost", vars: { max: MAX_MULTI_HOSTS } };
   }
-  if (host === "") return { key: "conn.err.missingHost" };
-  if (
-    port !== "" &&
-    !(/^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535)
-  ) {
-    return { key: "conn.err.badPort", vars: { port } };
+  const hosts: HostPortPart[] = [];
+  for (const item of rawHosts) {
+    let h = item;
+    let pt = "";
+    if (item.startsWith("[")) {
+      const end = item.indexOf("]");
+      if (end < 0) return { key: "conn.err.unclosedV6" };
+      h = item.slice(1, end);
+      const restPort = item.slice(end + 1);
+      if (restPort !== "" && !restPort.startsWith(":")) {
+        return { key: "conn.err.badPort", vars: { port: restPort } };
+      }
+      pt = restPort.replace(/^:/, "");
+    } else {
+      const pc = item.lastIndexOf(":");
+      if (pc >= 0) {
+        h = item.slice(0, pc);
+        pt = item.slice(pc + 1);
+      }
+    }
+    if (h === "") return { key: "conn.err.missingHost" };
+    if (
+      pt !== "" &&
+      !(/^\d+$/.test(pt) && Number(pt) >= 1 && Number(pt) <= 65535)
+    ) {
+      return { key: "conn.err.badPort", vars: { port: pt } };
+    }
+    hosts.push({ host: h, port: pt });
   }
   if (path === "" || path === "/") return { key: "conn.err.missingDb" };
-  return { scheme: m[1], user, password, host, port, path, query };
+  return {
+    scheme: m[1],
+    user,
+    password,
+    host: hosts[0].host,
+    port: hosts[0].port,
+    hosts,
+    path,
+    query,
+  };
 }
 
 const isParts = (p: Parts | Message): p is Parts => "scheme" in p;
 
 function join(p: Parts, query: string): string {
   const auth = p.password === null ? p.user : `${p.user}:${p.password}`;
-  const hostport = bracket(p.host) + (p.port ? `:${p.port}` : "");
+  const hostport = p.hosts
+    .map((h) => bracket(h.host) + (h.port ? `:${h.port}` : ""))
+    .join(",");
   return `${p.scheme}://${auth}@${hostport}${p.path}${query ? `?${query}` : ""}`;
 }
 
@@ -154,8 +198,11 @@ function join(p: Parts, query: string): string {
 export function applyPatch(raw: string, patch: HostPatch): string {
   const p = split(raw.trim());
   if (!isParts(p)) return raw;
+  const hosts = p.hosts.map((hp, i) =>
+    i === 0 ? { host: patch.host ?? hp.host, port: patch.port ?? hp.port } : hp,
+  );
   return join(
-    { ...p, host: patch.host ?? p.host, port: patch.port ?? p.port },
+    { ...p, host: hosts[0].host, port: hosts[0].port, hosts },
     p.query,
   );
 }
@@ -172,58 +219,85 @@ export function buildUri(f: ConnectionFields, sslMode: SslMode): string {
 
 // Mirrors platform.PoolingHint, plus the cases the server does not flag.
 function hostFindings(p: Parts): Finding[] {
-  const host = p.host.toLowerCase().replace(/\.$/, "");
-  const port = p.port || "5432";
-  const provider = detectProvider(host);
   const out: Finding[] = [];
+  const seenKeys = new Set<string>();
+  const pushOnce = (f: Finding) => {
+    if (seenKeys.has(f.key)) return;
+    seenKeys.add(f.key);
+    out.push(f);
+  };
+  for (let idx = 0; idx < p.hosts.length; idx++) {
+    const host = p.hosts[idx].host.toLowerCase().replace(/\.$/, "");
+    const port = p.hosts[idx].port || "5432";
+    const provider = detectProvider(host);
+    const canFix = idx === 0 && p.hosts.length === 1;
 
-  if (provider === "supabase") {
-    if (port === "6543") {
-      out.push({
+    if (provider === "supabase") {
+      if (port === "6543") {
+        pushOnce({
+          level: "warn",
+          key: "conn.warn.sbTxPool",
+          ...(canFix
+            ? {
+                fix: {
+                  labelKey: "conn.fix.sbSessionPort",
+                  patch: { port: "5432" },
+                },
+              }
+            : {}),
+        });
+      } else if (/^db\.[a-z0-9]+\.supabase\.co$/.test(host)) {
+        pushOnce({
+          level: "info",
+          key: "conn.info.sbDirect",
+        });
+      }
+    }
+    if (provider === "neon") {
+      const [label, ...restLabels] = host.split(".");
+      if (label.endsWith("-pooler")) {
+        pushOnce({
+          level: "warn",
+          key: "conn.warn.neonPooled",
+          ...(canFix
+            ? {
+                fix: {
+                  labelKey: "conn.fix.neonDirect",
+                  patch: {
+                    host: [
+                      label.slice(0, -"-pooler".length),
+                      ...restLabels,
+                    ].join("."),
+                    port: "5432",
+                  },
+                },
+              }
+            : {}),
+        });
+      } else if (port === "6543") {
+        pushOnce({
+          level: "warn",
+          key: "conn.warn.neonPort",
+          ...(canFix
+            ? {
+                fix: { labelKey: "conn.fix.port5432", patch: { port: "5432" } },
+              }
+            : {}),
+        });
+      }
+    }
+    if (hostSuffix(host, "railway.internal")) {
+      pushOnce({
         level: "warn",
-        key: "conn.warn.sbTxPool",
-        fix: { labelKey: "conn.fix.sbSessionPort", patch: { port: "5432" } },
+        key: "conn.warn.railwayInternal",
       });
-    } else if (/^db\.[a-z0-9]+\.supabase\.co$/.test(host)) {
-      out.push({
+    }
+    if (isLocalHost(host)) {
+      pushOnce({
         level: "info",
-        key: "conn.info.sbDirect",
+        key: "conn.info.localhost",
       });
     }
-  }
-  if (provider === "neon") {
-    const [label, ...restLabels] = host.split(".");
-    if (label.endsWith("-pooler")) {
-      out.push({
-        level: "warn",
-        key: "conn.warn.neonPooled",
-        fix: {
-          labelKey: "conn.fix.neonDirect",
-          patch: {
-            host: [label.slice(0, -"-pooler".length), ...restLabels].join("."),
-            port: "5432",
-          },
-        },
-      });
-    } else if (port === "6543") {
-      out.push({
-        level: "warn",
-        key: "conn.warn.neonPort",
-        fix: { labelKey: "conn.fix.port5432", patch: { port: "5432" } },
-      });
-    }
-  }
-  if (hostSuffix(host, "railway.internal")) {
-    out.push({
-      level: "warn",
-      key: "conn.warn.railwayInternal",
-    });
-  }
-  if (isLocalHost(host)) {
-    out.push({
-      level: "info",
-      key: "conn.info.localhost",
-    });
   }
   return out;
 }
@@ -262,14 +336,19 @@ export function analyze(rawInput: string, sslMode: SslMode): Analysis {
   const kept: string[] = [];
   const dropped: string[] = [];
   let explicitSsl: string | null = null;
+  let explicitChannelBinding: string | null = null;
+  let explicitSessionAttrs: string | null = null;
   for (const pair of p.query.split("&").filter(Boolean)) {
-    const key = decodeSafe(pair.split("=")[0]);
+    const eq = pair.indexOf("=");
+    const key = decodeSafe(eq >= 0 ? pair.slice(0, eq) : pair);
+    const val = eq >= 0 ? decodeSafe(pair.slice(eq + 1)) : "";
     if (!ALLOWED_PARAMS.includes(key)) {
       dropped.push(key);
       continue;
     }
-    if (key === "sslmode")
-      explicitSsl = decodeSafe(pair.slice(pair.indexOf("=") + 1));
+    if (key === "sslmode") explicitSsl = val;
+    if (key === "channel_binding") explicitChannelBinding = val;
+    if (key === "target_session_attrs") explicitSessionAttrs = val;
     kept.push(pair);
   }
   if (dropped.length > 0) {
@@ -293,8 +372,31 @@ export function analyze(rawInput: string, sslMode: SslMode): Analysis {
       vars: { mode: explicitSsl },
     });
   }
+  if (
+    explicitChannelBinding !== null &&
+    !(CHANNEL_BINDINGS as readonly string[]).includes(explicitChannelBinding)
+  ) {
+    findings.push({
+      level: "error",
+      key: "conn.err.badChannelBinding",
+      vars: { mode: explicitChannelBinding },
+    });
+  }
+  if (
+    explicitSessionAttrs !== null &&
+    !(TARGET_SESSION_ATTRS as readonly string[]).includes(explicitSessionAttrs)
+  ) {
+    findings.push({
+      level: "error",
+      key: "conn.err.badSessionAttrs",
+      vars: { mode: explicitSessionAttrs },
+    });
+  }
   const effectiveSsl = explicitSsl ?? sslMode;
-  if (effectiveSsl === "disable" && !isLocalHost(p.host)) {
+  if (
+    effectiveSsl === "disable" &&
+    !p.hosts.every((hp) => isLocalHost(hp.host))
+  ) {
     findings.push({
       level: "warn",
       key: "conn.warn.sslDisable",
@@ -303,7 +405,8 @@ export function analyze(rawInput: string, sslMode: SslMode): Analysis {
 
   const query = kept.join("&");
   const normalized = join(p, query);
-  if (normalized.length > MAX_URI_LENGTH) {
+  const normalizedBytes = new TextEncoder().encode(normalized).length;
+  if (normalizedBytes > MAX_URI_LENGTH) {
     findings.push({
       level: "error",
       key: "conn.err.tooLong",
@@ -314,8 +417,12 @@ export function analyze(rawInput: string, sslMode: SslMode): Analysis {
     findings.unshift({ level: "ok", key: "conn.ok.compatible" });
   }
 
+  const detectedPlatform =
+    p.hosts.map((hp) => detectProvider(hp.host)).find((pr) => pr !== "generic") ??
+    "generic";
+
   return {
-    platform: detectProvider(p.host),
+    platform: detectedPlatform,
     findings,
     normalized,
     redacted: join(

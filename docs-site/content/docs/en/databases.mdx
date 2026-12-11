@@ -93,6 +93,14 @@ supported**.
 - Loopback addresses default to `prefer` at backend parse time (not a console
   completion).
 
+## Multi-host HA URIs, `channel_binding`, and read-replica routing
+
+SupaCove natively supports these standard libpq URI capabilities (up to `2048` bytes):
+
+- **SCRAM channel binding (`channel_binding`)**: accepts `prefer`, `require`, and `disable` — Neon's official `sslmode=require&channel_binding=require` URIs work out of the box without manual editing.
+- **Read-replica routing (`target_session_attrs`)**: accepts `any`, `read-write`, `read-only`, `primary`, `standby`, and `prefer-standby`, allowing scheduled dumps to offload onto replicas (external verification targets explicitly reject `read-only`, `standby`, and `prefer-standby`).
+- **Multi-host HA URIs**: accepts up to 8 comma-separated hosts (including bracketed `[IPv6]:port`, e.g. `postgresql://user:pass@pg1.internal:5432,pg2.internal:5432/app?sslmode=require&target_session_attrs=prefer-standby`). Every host is independently validated through `netguard` SSRF checks and pinned by hostname (fail-closed) so TLS SNI and `verify-full` stay intact across failovers.
+
 ## Reading a failed registration
 
 A 422 shows only the fixed message ("connection test failed — verify host,

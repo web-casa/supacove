@@ -190,6 +190,14 @@ type Input struct {
 	ExpectedExtensionVersions map[string]string
 	// ManagedConns lists all active managed databases for anti-self-target checks.
 	ManagedConns []*pgclient.ConnInfo
+	// ArchiveFormat identifies the ciphertext payload layout ("custom" | "directory_tar").
+	ArchiveFormat string
+	// RestoreJobs configures parallel pg_restore --jobs=N (1..8; forced 1 for TimescaleDB).
+	RestoreJobs int
+	// ExcludedDataTables lists lowercase schema.table entries whose data was
+	// intentionally excluded via pg_dump --exclude-table-data (marked
+	// status="data_excluded" instead of empty_violation during deep verify).
+	ExcludedDataTables []string
 	// Timeout bounds the entire verification (wall time).
 	Timeout time.Duration
 }
@@ -310,7 +318,7 @@ func (v *Verifier) Verify(ctx context.Context, input Input) (res Result) {
 				return // keep both workdir and fallbackSockDir untouched
 			}
 		}
-		_ = os.Remove(plainPath)
+		_ = os.RemoveAll(plainPath)
 		if preserveWorkDir {
 			if fallbackSockDir != "" {
 				_ = os.RemoveAll(fallbackSockDir)
@@ -342,9 +350,18 @@ func (v *Verifier) Verify(ctx context.Context, input Input) (res Result) {
 		}
 	}
 
-	// 3) Decrypt ONCE into the restricted temp file (0600 by explicit mode; Pi P1-7).
-	if err := decryptToFile(ctx, input.Identity, input.CiphertextPath, plainPath); err != nil {
-		return fail(StatusFailed, "age decrypt: %v", err)
+	// 3) Decrypt ONCE into the restricted temp path (0600 file for custom -Fc,
+	// or zero-trust validated 0700/0600 dumpdir for directory_tar -Fd; Pi P0-1, P1-7).
+	isDirArchive := input.ArchiveFormat == "directory_tar" || strings.HasSuffix(input.CiphertextPath, ".dir.tar.age")
+	if isDirArchive {
+		plainPath = filepath.Join(workDir, "dumpdir")
+		if err := extractDirectoryTarArchive(ctx, input.Identity, input.CiphertextPath, plainPath, 0); err != nil {
+			return fail(StatusFailed, "age decrypt / directory tar extract: %v", err)
+		}
+	} else {
+		if err := decryptToFile(ctx, input.Identity, input.CiphertextPath, plainPath); err != nil {
+			return fail(StatusFailed, "age decrypt: %v", err)
+		}
 	}
 
 	// 3b) Parse archive TOC ONCE via `pg_restore --list` before initdb/routing so
@@ -512,6 +529,13 @@ func (v *Verifier) Verify(ctx context.Context, input Input) (res Result) {
 	var skippedTOC int
 	var skippedUnsafeTOC int
 	restoreArgs := []string{"--dbname=" + connStr, "--exit-on-error", "--no-owner", "--no-tablespaces"}
+	if isDirArchive {
+		restoreArgs = append(restoreArgs, "--format=directory")
+	}
+	if input.RestoreJobs > 1 && !hasTimescale {
+		jobs := min(input.RestoreJobs, 8)
+		restoreArgs = append(restoreArgs, "--jobs="+strconv.Itoa(jobs))
+	}
 	if tocErr != nil {
 		if input.Platform == "supabase" {
 			return fail(StatusFailed, "supabase TOC filter: %v", tocErr)

@@ -61,6 +61,7 @@ type VerifyReport struct {
 	InvalidIndexes     []string         `json:"invalidIndexes,omitempty"`
 	Tables             []TableRowCheck  `json:"tables,omitempty"`
 	TablesTruncated    bool             `json:"tablesTruncated,omitempty"`
+	ExcludedDataTables []string         `json:"excludedDataTables,omitempty"`
 	SQLChecks          []SQLCheckResult `json:"sqlChecks,omitempty"`
 	Warnings           []string         `json:"warnings,omitempty"`
 }
@@ -107,7 +108,7 @@ type TableRowCheck struct {
 	SourceEstRows *int64 `json:"sourceEstRows,omitempty"`
 	RestoredRows  int64  `json:"restoredRows"`
 	CountMode     string `json:"countMode"` // "exact" | "stat_ins" | "exists_nonzero"
-	Status        string `json:"status"`    // "passed" | "empty_violation"
+	Status        string `json:"status"`    // "passed" | "empty_violation" | "data_excluded"
 }
 
 // MarshalReportBounded serializes r to JSON guaranteed <= maxBytes by trimming
@@ -595,6 +596,22 @@ func evaluateDeepChecks(
 		failures = append(failures, "manifest declares large objects, but restored database has 0 large objects")
 	}
 
+	// Build excluded-data table lookup (from pg_dump --exclude-table-data).
+	excludedDataSet := make(map[string]struct{}, len(input.ExcludedDataTables))
+	for _, rel := range input.ExcludedDataTables {
+		key := strings.ToLower(strings.TrimSpace(rel))
+		if key != "" {
+			excludedDataSet[key] = struct{}{}
+		}
+	}
+	if len(excludedDataSet) > 0 {
+		rep.ExcludedDataTables = make([]string, 0, len(excludedDataSet))
+		for k := range excludedDataSet {
+			rep.ExcludedDataTables = append(rep.ExcludedDataTables, k)
+		}
+		sort.Strings(rep.ExcludedDataTables)
+	}
+
 	// Build source baseline map (schema.name -> baseline) for physical tables.
 	srcMap := make(map[string]SourceTableBaseline, len(input.SourceTables))
 	for _, st := range input.SourceTables {
@@ -620,6 +637,7 @@ func evaluateDeepChecks(
 			CountMode:    r.mode,
 			Status:       "passed",
 		}
+		_, dataExcluded := excludedDataSet[strings.ToLower(qn)]
 		if src, ok := srcMap[qn]; ok {
 			est := src.EstRows
 			if est < 0 && src.LiveTuples >= 0 {
@@ -628,6 +646,11 @@ func evaluateDeepChecks(
 			if est >= 0 {
 				vEst := est
 				entry.SourceEstRows = &vEst
+			}
+			if dataExcluded {
+				entry.Status = "data_excluded"
+				okTables = append(okTables, entry)
+				continue
 			}
 			// Require BOTH pg_class.reltuples >= 100 AND real-time n_live_tup >= 100
 			// AND presence in archive TOC (when parsed) before flagging a silent
@@ -644,6 +667,8 @@ func evaluateDeepChecks(
 				violationTables = append(violationTables, entry)
 				continue
 			}
+		} else if dataExcluded {
+			entry.Status = "data_excluded"
 		}
 		okTables = append(okTables, entry)
 	}

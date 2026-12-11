@@ -52,10 +52,27 @@ import { Callout } from "fumadocs-ui/components/callout";
 ## 下载形态
 
 1. **恢复套件**（`restore-job<N>.sh`）：含密文 SHA-256 门禁、按该备份 manifest 判定的加密版本门禁（后量子 `age1pq1…` 备份自动校验 `age >= 1.3.0`）与解密/恢复步骤的脚本。
-2. **本地密文**（`backup-job<N>.dump.age`）：暂存区中的工件，同源下载。
-3. **桶内对象**（presigned URL，15 分钟有效）：仅对已远端提交的备份提供。
+2. **本地密文**（`backup-job<N>.dump.age` 或并行目录格式 `backup-job<N>.dir.tar.age`）：暂存区中的工件，同源下载。
+3. **桶内对象**（presigned URL，15 分钟有效；SFTP/WebDAV 自动经同源流式代理）：仅对已远端提交的备份提供。
+4. **伴生集群全局对象**（`backup-job<N>.globals.sql.age`，可选）：启用伴生全局对象导出后，可通过 `/api/tasks/{id}/globals` 或任务行「全局对象」按钮下载。
 
-三种下载的**获取**都需要登录会话（匿名请求一律 401）。第三种获取到的是**承载秘密的 URL**：拿到链接的任何人可直接向对象存储下载，15 分钟内有效、无需 SupaCove 会话——请按秘密对待，不要贴进工单或日志。
+四种下载的**获取**都需要登录会话（匿名请求一律 401）。第三种获取到的是**承载秘密的 URL**：拿到链接的任何人可直接向对象存储下载，15 分钟内有效、无需 SupaCove 会话——请按秘密对待，不要贴进工单或日志。
+
+## 单库备份选项（过滤、全局对象与并行导出）
+
+在控制台「数据库保护」行尾点击选项按钮（或调用 `GET/PUT /api/databases/{id}/backup-options`），可按库细粒度配置：
+
+- **Schema 过滤（`includeSchemas` / `excludeSchemas`）与排除大表数据（`excludeTableData`）**：
+  - 仅接受严格小写的 PostgreSQL 标识符（禁止系统 schema 与 TimescaleDB 内部 schema）；
+  - 导出前自动执行目录强断言（fail-closed）：校验目标 schema/表存在、拦截对分区父表（`relkind='p'`）的 `--exclude-table-data`、检查跨 schema 扩展依赖，并在过滤命中 0 表时拒绝生成空备份；
+  - 启用 schema 过滤时显式追加 `--blobs` 保持 Large Object 一致性；深度恢复校验会将 `excludeTableData` 表诚实标为 `data_excluded` 而非误报空表违规。
+- **伴生集群全局对象导出（`includeGlobals`）**：
+  - 在主库备份完成后复用同版本 `pg_dumpall --globals-only` 流式加密生成 `backup-job<N>.globals.sql.age`（超级用户保留密码哈希；非超级用户自动附加 `--no-role-passwords`；受限托管库拒绝时仅在 manifest 记录告警，不中断主库备份）。
+  - 完整纳入 Protocol C/D/E 上传、启动续传、桶对账与保留策略清理生命周期。
+- **并行导出与并行恢复（`dumpJobs` / `restoreJobs`，1–8）**：
+  - `dumpJobs = 1`（默认）：维持零明文落盘的流式 `pg_dump -Fc | age`（`.dump.age`）。
+  - `dumpJobs >= 2`：在独立 `dumpwork/`（`0700`，不占用密文暂存配额）执行 `pg_dump -Fd -j N`，随后流式打包标准 tar 直连 `age` 加密为单一 `.dir.tar.age` 并在结束后立即清除明文目录（含启动残留清扫）。
+  - `restoreJobs`（1–8）用于自动恢复验证与恢复脚本（TimescaleDB 恢复自动回落 `--jobs=1`）。
 
 ## 并发与去重
 

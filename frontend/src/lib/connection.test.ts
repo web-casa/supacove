@@ -55,15 +55,31 @@ describe("analyze", () => {
     );
     expect(a.findings.some((f) => f.level === "warn")).toBe(true);
   });
-  it("drops unsupported params and says so", () => {
+  it("preserves channel_binding and target_session_attrs, drops unknown params", () => {
     const a = analyze(
-      "postgresql://u:p@h/db?channel_binding=require&sslmode=require",
+      "postgresql://u:p@h/db?channel_binding=require&target_session_attrs=prefer-standby&sslmode=require&foo=bar",
       "require",
     );
-    expect(a.normalized).not.toContain("channel_binding");
+    expect(a.blocked).toBe(false);
+    expect(a.normalized).toContain("channel_binding=require");
+    expect(a.normalized).toContain("target_session_attrs=prefer-standby");
+    expect(a.normalized).not.toContain("foo=bar");
     expect(a.findings.some((f) => f.key === "conn.info.droppedParams")).toBe(
       true,
     );
+  });
+  it("supports multi-host HA URIs and blocks invalid channel_binding/session_attrs", () => {
+    const ha = analyze(
+      "postgresql://u:p@primary.internal:5432,standby.internal:5433/app?sslmode=require&target_session_attrs=prefer-standby",
+      "require",
+    );
+    expect(ha.blocked).toBe(false);
+    expect(ha.normalized).toContain("primary.internal:5432,standby.internal:5433");
+    const bad = analyze(
+      "postgresql://u:p@h/db?sslmode=require&channel_binding=bogus",
+      "require",
+    );
+    expect(bad.blocked).toBe(true);
   });
   it("adds the chosen sslmode when absent", () => {
     const a = analyze("postgresql://u:p@h/db", "verify-full");
@@ -74,7 +90,7 @@ describe("analyze", () => {
     expect(a.findings.some((f) => f.key === "conn.warn.sslDisable")).toBe(true);
   });
   it("oversized strings are blocked", () => {
-    const long = "postgresql://u:p@h/" + "d".repeat(600);
+    const long = "postgresql://u:p@h/" + "d".repeat(2100);
     expect(analyze(long, "require").blocked).toBe(true);
   });
 });

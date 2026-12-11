@@ -165,3 +165,19 @@ The command-level playbook lives in
 - Scenario 4 (failed upgrade / interrupted migration) → pre-migrate snapshot
   rollback, isolate the old WAL/SHM, boot the previous binary.
 
+## Parallel directory archives (`.dir.tar.age`) and companion globals
+
+- **Parallel directory archives**: for `.dir.tar.age` backups, `restore.sh` checks for `tar`, validates every tar entry against the strict `pg_dump -Fd` allowlist (`toc.dat`, `<id>.dat(.gz|.lz4|.zst)?`, `blob_<oid>.dat(.gz|.lz4|.zst)?`, `blobs(_<id>)?.toc`, rejecting path traversal and non-regular files), extracts into a `0700` temp directory, and runs `pg_restore --format=directory`. Override the temp workspace with `SUPACOVE_WORKDIR=/data/tmp` and concurrency with `SUPACOVE_RESTORE_JOBS=4`.
+- **Optional companion globals**: cluster roles/tablespaces are never touched by default. To apply a companion `.globals.sql.age` file onto a fresh cluster, pass it as the 3rd argument with `SUPACOVE_APPLY_GLOBALS=1`:
+
+```sh
+PGPASSWORD='<target-password>' \
+AGE_IDENTITY_FILE=/path/to/age.key \
+SUPACOVE_APPLY_GLOBALS=1 \
+  sh restore-job42.sh 'postgresql://postgres@target:5432/app?sslmode=require' \
+    backup-job42.dir.tar.age backup-job42.globals.sql.age
+```
+
+The script verifies `GLOBALS_SHA256`, refuses if the target cluster already contains non-system roles unless `SUPACOVE_GLOBALS_FORCE=1` is set, and strips `CREATE TABLESPACE` statements by default unless `SUPACOVE_APPLY_TABLESPACES=1` is explicitly enabled.
+
+
