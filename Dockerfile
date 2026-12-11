@@ -9,7 +9,7 @@
 # (disabled unless SB_VERIFY_ENABLED=1). `Dockerfile.spike` is kept only for
 # the ADR-004 spike.
 
-ARG GO_VERSION=1.27.4
+ARG GO_VERSION=1.27.5
 ARG PG_VERIFY_MAJOR=19
 
 FROM node:22-bookworm-slim AS frontend

@@ -20,6 +20,9 @@ import { Callout } from "fumadocs-ui/components/callout";
   - **`standard_conforming_strings=off` 兼容保护**：元数据自动采集 `SHOW standard_conforming_strings` 与 `SHOW default_toast_compression`；遇到 pre-19 且关闭 `standard_conforming_strings` 的源库时自动优选 `pg_dump >= 19`，并在验证器与 `restore.sh` 中对旧客户端产物写入 PG 19+ 目标库设置明确门禁。
   - **可选现代压缩与统计信息导出**：新增 `SB_DUMP_COMPRESS`（默认保持标准 gzip 兼容，可选白名单 `gzip[:1-9]` / `lz4[:0-12]` / `zstd[:1-22]` / `zstd:long` / `zstd:level=1-22[,long]`）与 `SB_DUMP_STATISTICS`（PG 18+ 附加 `--statistics`）；manifest 记录真实压缩规格、`includeStatistics`、`minRestoreMajor` 与 `minTargetMajor`，`restore.sh` 同时校验本机 `pg_restore` 主版本、目标库 `server_version_num` 并预检 TOC。
 
+### 安全加固
+- **工具链与路由依赖安全升级**：Go 升级至 **Go 1.27.5**、`github.com/go-chi/chi/v5` 升级至 `v5.5.0`，消除标准库（`GO-2026-7037`–`7052`）与 `ClientIPFromXFF`（`GO-2026-6823`）安全公告，CI `govulncheck` 零漏洞。
+
 ---
 
 ## v0.3.0（2026-12-10）

@@ -20,6 +20,9 @@ This page summarizes notable SupaCove releases and upcoming changes; the full te
   - **`standard_conforming_strings=off` compatibility guards**: records `SHOW standard_conforming_strings` and `SHOW default_toast_compression` in manifests, prefers `pg_dump >= 19` for pre-19 `scs=off` sources, and gates pre-19 `scs=off` archives from restoring directly into PG 19+ in both the verifier and `restore.sh`.
   - **Optional modern dump compression & optimizer statistics**: adds `SB_DUMP_COMPRESS` (empty/gzip default for compatibility; allowlisted `gzip[:1-9]`, `lz4[:0-12]`, `zstd[:1-22]`, `zstd:long`, `zstd:level=1-22[,long]`) and `SB_DUMP_STATISTICS` (`--statistics` on PG 18+); records actual compression, `includeStatistics`, `minRestoreMajor` and `minTargetMajor` in manifests and validates both `pg_restore` and target `server_version_num` + TOC in `restore.sh`.
 
+### Security
+- **Toolchain & router security upgrades**: upgraded Go to **Go 1.27.5** and `github.com/go-chi/chi/v5` to `v5.5.0`, remediating standard-library advisories (`GO-2026-7037`–`7052`) and `GO-2026-6823` (`ClientIPFromXFF`) with 0 `govulncheck` findings.
+
 ---
 
 ## v0.3.0 (2026-12-10)

@@ -261,23 +261,26 @@ func TestCorruptWebhookDoesNotBlockHealthyTarget(t *testing.T) {
 	n.Start(ctx)
 	t.Cleanup(n.Stop)
 
+	// Wait for both the HTTP delivery AND the follow-up SQLite update that
+	// records delivered_targets; checking the DB immediately after hits>0
+	// races the notifier's post-delivery transaction.
+	var delivered, lastErr string
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		if hits.Load() > 0 {
-			break
+			if err := db.QueryRow(
+				`SELECT delivered_targets, last_error FROM notification_outbox WHERE event_id = 'evt-partial-corrupt'`).
+				Scan(&delivered, &lastErr); err != nil {
+				t.Fatal(err)
+			}
+			if delivered != "" {
+				break
+			}
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	if hits.Load() != 1 {
 		t.Fatalf("healthy target hits = %d, want 1", hits.Load())
-	}
-	// Verify outbox recorded the healthy target in delivered_targets and
-	// scheduled retry for the broken target without re-hitting healthy.
-	var delivered, lastErr string
-	if err := db.QueryRow(
-		`SELECT delivered_targets, last_error FROM notification_outbox WHERE event_id = 'evt-partial-corrupt'`).
-		Scan(&delivered, &lastErr); err != nil {
-		t.Fatal(err)
 	}
 	if delivered == "" {
 		t.Fatalf("expected delivered_targets to record healthy target ID, got empty (last_error=%q)", lastErr)

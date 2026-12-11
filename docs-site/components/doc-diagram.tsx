@@ -144,7 +144,7 @@ function RuntimeModesDiagram({ isZh }: { isZh: boolean }) {
           title: "独立预编译二进制",
           image: "linux/darwin · amd64 / arm64",
           items: [
-            "单个静态 Go 1.27.4 二进制（同样内嵌完整 Web UI）",
+            "单个静态 Go 1.27.5 二进制（同样内嵌完整 Web UI）",
             "无 CGO 依赖（纯 Go SQLite），解压即用",
             "导出时调用宿主机 PATH 或 SB_PG_CLIENT_DIR 中的 pg_dump",
             "适合直接接入 systemd / launchd 托管的服务器",
@@ -170,7 +170,7 @@ function RuntimeModesDiagram({ isZh }: { isZh: boolean }) {
           title: "Standalone binary archive",
           image: "linux/darwin · amd64 / arm64",
           items: [
-            "Single static Go 1.27.4 binary with embedded web UI",
+            "Single static Go 1.27.5 binary with embedded web UI",
             "Zero CGO dependency (pure-Go SQLite), unpack and run",
             "Uses host pg_dump from PATH or SB_PG_CLIENT_DIR",
             "Ideal for systemd or launchd managed servers without Docker",

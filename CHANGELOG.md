@@ -19,6 +19,9 @@ All notable changes to SupaCove (formerly supabackup).
   - Added PG 19 `standard_conforming_strings=off` protection: prefers `pg_dump >= 19` for pre-19 `scs=off` sources and gates incompatible pre-19 dumps in both the embedded verifier and generated `restore.sh` kits.
   - Optimized embedded verification with pre-`initdb` `postgres --version` fast rejection, `--no-data-checksums` on throwaway PG 18+ clusters, non-system dependency role pre-creation, and surfaced `filteredSupabaseTOC` errors.
 
+### Security
+- Upgraded Go toolchain to `1.27.5` (`go.mod`, `Dockerfile`) and `github.com/go-chi/chi/v5` to `v5.5.0`, resolving Go standard-library advisories (`GO-2026-7037`..`7052`) and `GO-2026-6823` (`ClientIPFromXFF`).
+
 ## [0.3.0] — 2026-12-10
 
 ### Added
