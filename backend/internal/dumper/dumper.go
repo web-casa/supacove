@@ -439,7 +439,7 @@ func (c *Config) Run(ctx context.Context, jobID int64, t Target) (res *Result, e
 	// main.go before anything PG-related parses config).
 	childEnv := filterEnv(os.Environ(), "PG")
 	childEnv = append(childEnv, "PGPASSFILE="+passFile, "LC_ALL=C")
-	if ca := pgclient.RootCAFile(); ca != "" {
+	if ca := pgclient.RootCAFile(); ca != "" && pgclient.NeedsRootCA(t.Conn.SSLMode) {
 		childEnv = append(childEnv, "PGSSLROOTCERT="+ca)
 	}
 

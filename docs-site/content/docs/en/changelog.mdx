@@ -7,6 +7,15 @@ import { Callout } from "fumadocs-ui/components/callout";
 
 This page summarizes notable SupaCove releases and upcoming changes; the full technical log lives in the repository's `CHANGELOG.md`.
 
+## v0.5.2 (2026-12-11)
+
+### Fixed
+- **PG 16–19 grouped Large Object TOC parsing**: added `BLOB METADATA`, `BLOBS`, and additional PostgreSQL 15–19 TOC descriptors (`SECURITY LABEL`, `SHELL TYPE`, `DATABASE PROPERTIES`, `CONVERSION`, `PARAMETER ACL`) to `ParseTOC` so deep restore verification stays in strict `toc_user_objects` mode on PG 16–19 databases with Large Objects.
+- **`SB_PG_SSLROOTCERT` TLS parity for `sslmode=require`**: `PGSSLROOTCERT` is now passed to `pg_dump` / `pg_dumpall` / external `pg_restore` only for `verify-ca` and `verify-full` connections, preventing `libpq` from silently upgrading `sslmode=require` (e.g. Supabase Session Poolers with private CAs) into `verify-ca`.
+- **Offline `restore.sh` `SUPACOVE_APPLY_GLOBALS=1` on fresh clusters**: automatically skips `CREATE ROLE` and `ALTER ROLE ... WITH` for the target cluster's bootstrap/current admin role(s) (`oid = 10`, `postgres`, `current_user`) so fresh-cluster DR restores succeed cleanly under `ON_ERROR_STOP=1` without overwriting the active target admin password mid-restore; `SUPACOVE_GLOBALS_FORCE=1` also skips `CREATE ROLE` for already-existing roles idempotently.
+
+---
+
 ## v0.5.1 (2026-12-11)
 
 ### Added

@@ -4,6 +4,13 @@ All notable changes to SupaCove (formerly supabackup).
 
 ## [Unreleased]
 
+## [0.5.2] — 2026-12-11
+
+### Fixed
+- **PostgreSQL 16–19 grouped Large Object TOC parsing (`verifier/toc.go`)**: added `BLOB METADATA`, `BLOBS`, `BLOB DATA`, `BLOB COMMENT`, and additional PostgreSQL 15–19 TOC descriptors (`SECURITY LABEL`, `SHELL TYPE`, `DATABASE PROPERTIES`, `CONVERSION`, `PARAMETER ACL`) to `knownTOCDescs` so databases containing Large Objects no longer degrade `ParseTOC` to catalog-only fallback (`tocParsed: false`).
+- **`libpq` vs `pgx` TLS parity with `SB_PG_SSLROOTCERT` (`pgclient`, `dumper`, `verifier/external`)**: only inject `PGSSLROOTCERT` into `pg_dump`, `pg_dumpall`, and external `pg_restore`/`psql` subprocesses when `sslmode` is `verify-ca` or `verify-full`. Previously, setting `SB_PG_SSLROOTCERT` globally caused `libpq` to silently upgrade `sslmode=require` into `verify-ca`, breaking managed providers that use private CAs (such as Supabase Session Poolers) even after `TestConnection` succeeded.
+- **Offline `restore.sh` companion globals bootstrap-role safety (`recovery/kit.go`)**: when `SUPACOVE_APPLY_GLOBALS=1` runs against a fresh PostgreSQL cluster, `restore.sh` now automatically skips `CREATE ROLE <role>;` and `ALTER ROLE <role> WITH ...` for the target cluster's bootstrap/current admin role(s) (`oid = 10`, `postgres`, `current_user`) so `ON_ERROR_STOP=1` no longer fails on `role "postgres" already exists` and active session credentials are never overwritten mid-restore. When `SUPACOVE_GLOBALS_FORCE=1` is set on an existing cluster, `CREATE ROLE` lines for already-present roles are also skipped idempotently.
+
 ## [0.5.1] — 2026-12-11
 
 ### Added

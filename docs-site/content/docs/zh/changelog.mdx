@@ -7,6 +7,15 @@ import { Callout } from "fumadocs-ui/components/callout";
 
 本页汇总 SupaCove 的关键版本演进与即将发布的变更；完整技术明细见仓库根目录 `CHANGELOG.md`。
 
+## v0.5.2（2026-12-11）
+
+### 问题修复
+- **PG 16–19 分组 Large Object 的 TOC 解析**：在 `ParseTOC` 补齐 `BLOB METADATA`、`BLOBS` 以及 PG 15–19 扩展描述符（`SECURITY LABEL`、`SHELL TYPE`、`DATABASE PROPERTIES`、`CONVERSION`、`PARAMETER ACL`），避免含大对象的 PG 16–19 库在深度恢复校验时降级为 catalog-only 回退模式。
+- **全局 `SB_PG_SSLROOTCERT` 与 `sslmode=require` 的 TLS 语义对齐**：仅在数据库连接显式为 `verify-ca` / `verify-full` 时向 `pg_dump`、`pg_dumpall` 与外置 `pg_restore` 注入 `PGSSLROOTCERT`，避免 `libpq` 将 `sslmode=require` 静默升级为 `verify-ca` 从而导致使用私有 CA 的托管库（如 Supabase Session Pooler）备份失败。
+- **离线 `restore.sh` 应用伴生 Globals 的引导超管角色保护**：执行 `SUPACOVE_APPLY_GLOBALS=1` 时自动识别并跳过目标集群引导超管/当前管理角色（`oid = 10`、`postgres`、`current_user`）的 `CREATE ROLE` 与 `ALTER ROLE ... WITH` 语句，既解决全新集群撞 `role "postgres" already exists` 的报错，又避免恢复中途覆盖目标库管理员密码锁死后续 `pg_restore`；开启 `SUPACOVE_GLOBALS_FORCE=1` 时同步幂等跳过已存在角色的 `CREATE ROLE`。
+
+---
+
 ## v0.5.1（2026-12-11）
 
 ### 新增能力

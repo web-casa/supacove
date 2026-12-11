@@ -225,3 +225,53 @@ func TestCheckDiskBudgetUsesSourcePhysicalBytes(t *testing.T) {
 		t.Fatal("expected huge sourcePhysicalBytes to fail disk budget")
 	}
 }
+
+func TestParseTOCPG16GroupedBlobsAndExtraDescriptors(t *testing.T) {
+	// Real PG 18 pg_restore --list output (OVH-PVE regression): PG 16+ batches
+	// large objects into BLOB METADATA and BLOBS entries with OID ranges.
+	raw := `;
+; Archive created at 2026-12-11 09:50:00 UTC
+;     TOC Entries: 12
+;
+10; 2615 16500 SCHEMA - core postgres
+11; 1259 16510 TABLE core customers postgres
+12; 0 16510 TABLE DATA core customers postgres
+3676; 2613 16618 BLOB METADATA - 16618..16667 postgres
+3677; 0 0 BLOBS - 16618..16667 postgres
+3719; 0 0 STATISTICS DATA core customers 
+3720; 0 0 DATABASE PROPERTIES - v051_complex postgres
+3721; 0 0 SECURITY LABEL core TABLE customers postgres
+3722; 0 0 PARAMETER ACL - work_mem postgres
+3723; 0 0 CONVERSION core my_conv postgres
+3724; 0 0 SHELL TYPE core my_shell postgres
+`
+	p := ParseTOC(raw)
+	if !p.Parsed {
+		t.Fatalf("expected PG 18 TOC with grouped BLOB METADATA/BLOBS to parse cleanly, got warning: %s", p.ParseWarning)
+	}
+	if _, ok := p.Tables["core.customers"]; !ok {
+		t.Fatalf("missing table core.customers: %v", p.Tables)
+	}
+	if p.Blobs != 1 {
+		t.Fatalf("blobs = %d, want 1 (lower bound for 1 grouped BLOB METADATA/BLOBS batch)", p.Blobs)
+	}
+}
+
+func TestExternalEnvSSLRootCAOnlyForVerifyModes(t *testing.T) {
+	// Ensure externalEnv only injects PGSSLROOTCERT for verify-ca / verify-full,
+	// never for sslmode=require (where libpq would silently upgrade to verify-ca).
+	hasCert := func(env []string) bool {
+		for _, kv := range env {
+			if strings.HasPrefix(kv, "PGSSLROOTCERT=") {
+				return true
+			}
+		}
+		return false
+	}
+	if hasCert(externalEnv("/tmp", "/tmp/pgpass", "require")) {
+		t.Fatal("externalEnv must not inject PGSSLROOTCERT for sslmode=require")
+	}
+	if hasCert(externalEnv("/tmp", "/tmp/pgpass", "disable")) {
+		t.Fatal("externalEnv must not inject PGSSLROOTCERT for sslmode=disable")
+	}
+}

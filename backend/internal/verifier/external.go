@@ -431,13 +431,13 @@ func SweepExternalResiduals(ctx context.Context, ci *pgclient.ConnInfo, instance
 // externalEnv builds the strict subprocess environment for external psql and
 // pg_restore calls (Pi Review P1-2 & P1-8): explicitly passes PGPASSFILE,
 // PGCONNECT_TIMEOUT, and optional PGSSLROOTCERT without inheriting any host PG* vars.
-func externalEnv(home, passFile string) []string {
+func externalEnv(home, passFile, sslMode string) []string {
 	env := minimalEnv(home)
 	env = append(env,
 		"PGPASSFILE="+passFile,
 		"PGCONNECT_TIMEOUT=15",
 	)
-	if ca := pgclient.RootCAFile(); ca != "" {
+	if ca := pgclient.RootCAFile(); ca != "" && pgclient.NeedsRootCA(sslMode) {
 		env = append(env, "PGSSLROOTCERT="+ca)
 	}
 	return env
@@ -642,7 +642,7 @@ func (v *Verifier) verifyExternalWithPlaintext(
 		_ = os.RemoveAll(passDir)
 		return fail(StatusFailed, profile, "write external passfile: %v", err)
 	}
-	env := externalEnv(workDir, passFile)
+	env := externalEnv(workDir, passFile, target.Conn.SSLMode)
 
 	// 7) Generate instance-scoped unique temp DB name & ephemeral NOLOGIN role names (Pi P0-1, P1-4, P2-2).
 	instID := strings.TrimSpace(target.InstanceID)

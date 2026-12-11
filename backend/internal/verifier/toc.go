@@ -54,6 +54,7 @@ var knownTOCDescs = func() []string {
 		"MATERIALIZED VIEW DATA",
 		"TEXT SEARCH TEMPLATE",
 		"FOREIGN DATA WRAPPER",
+		"DATABASE PROPERTIES",
 		"PROCEDURAL LANGUAGE",
 		"TEXT SEARCH PARSER",
 		"SEQUENCE OWNED BY",
@@ -64,30 +65,37 @@ var knownTOCDescs = func() []string {
 		"OPERATOR FAMILY",
 		"OPERATOR CLASS",
 		"FOREIGN SERVER",
+		"SECURITY LABEL",
 		"BLOB COMMENTS",
+		"BLOB METADATA",
 		"EVENT TRIGGER",
 		"FK CONSTRAINT",
 		"FOREIGN TABLE",
 		"ACCESS METHOD",
+		"PARAMETER ACL",
 		"USER MAPPING",
 		"ROW SECURITY",
 		"SEQUENCE SET",
 		"LARGE OBJECT",
 		"TABLE ATTACH",
 		"INDEX ATTACH",
+		"BLOB COMMENT",
 		"DEFAULT ACL",
 		"SUBSCRIPTION",
 		"PUBLICATION",
+		"SHELL TYPE",
 		"TABLE DATA",
 		"CONSTRAINT",
 		"STATISTICS",
 		"STDSTRINGS",
 		"SEARCHPATH",
+		"CONVERSION",
 		"EXTENSION",
 		"COLLATION",
 		"AGGREGATE",
 		"PROCEDURE",
 		"TRANSFORM",
+		"BLOB DATA",
 		"SEQUENCE",
 		"DATABASE",
 		"FUNCTION",
@@ -104,6 +112,7 @@ var knownTOCDescs = func() []string {
 		"TABLE",
 		"INDEX",
 		"SHELL",
+		"BLOBS",
 		"RULE",
 		"TYPE",
 		"VIEW",
@@ -320,10 +329,14 @@ func (p *ParsedTOC) indexEntry(e TOCEntry) {
 		if e.Tag != "" {
 			p.Extensions[e.Tag] = struct{}{}
 		}
-	case "LARGE OBJECT":
+	case "LARGE OBJECT", "BLOB METADATA":
+		// PG <=15 emits one "LARGE OBJECT" entry per LO; PG 16+ batches up to
+		// 1000 LOs per "BLOB METADATA" group (e.g. "16618..16667"). Counting 1
+		// per group establishes a safe non-zero lower bound even when OID ranges
+		// contain gaps from deleted LOs.
 		p.largeObjMeta++
 		p.Blobs = max(p.largeObjMeta, p.blobData)
-	case "BLOB":
+	case "BLOB", "BLOBS", "BLOB DATA":
 		p.blobData++
 		p.Blobs = max(p.largeObjMeta, p.blobData)
 	}

@@ -64,6 +64,21 @@ func RootCAFile() string {
 	return rootCAPath
 }
 
+// NeedsRootCA reports whether sslMode verifies server certificates against a
+// root CA bundle ("verify-ca" or "verify-full"). libpq silently upgrades
+// sslmode=require into verify-ca whenever PGSSLROOTCERT points to an existing
+// file, which diverges from pgx and breaks managed providers using private CAs
+// (e.g. Supabase poolers with sslmode=require) when SB_PG_SSLROOTCERT is set
+// globally for another server.
+func NeedsRootCA(sslMode string) bool {
+	switch strings.ToLower(strings.TrimSpace(sslMode)) {
+	case "verify-ca", "verify-full":
+		return true
+	default:
+		return false
+	}
+}
+
 func currentRootCAPool() *x509.CertPool {
 	rootCAMu.RLock()
 	defer rootCAMu.RUnlock()

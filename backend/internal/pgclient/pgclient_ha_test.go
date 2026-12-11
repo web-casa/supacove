@@ -78,3 +78,23 @@ func TestParseURIMultiHostAndChannelBindingAndSessionAttrs(t *testing.T) {
 		}
 	}
 }
+
+func TestNeedsRootCA(t *testing.T) {
+	for _, tc := range []struct {
+		mode string
+		want bool
+	}{
+		{"verify-ca", true},
+		{"verify-full", true},
+		{" VERIFY-FULL ", true},
+		{"require", false},
+		{"prefer", false},
+		{"allow", false},
+		{"disable", false},
+		{"", false},
+	} {
+		if got := NeedsRootCA(tc.mode); got != tc.want {
+			t.Errorf("NeedsRootCA(%q) = %v, want %v", tc.mode, got, tc.want)
+		}
+	}
+}

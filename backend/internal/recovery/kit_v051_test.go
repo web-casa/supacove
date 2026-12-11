@@ -55,4 +55,16 @@ func TestRestoreScriptV051DirectoryTarAndGlobalsSyntax(t *testing.T) {
 	if strings.Contains(script, "$(evil)") {
 		t.Fatal("unsanitized SelectionRule leaked into script")
 	}
+
+	// Verify protected bootstrap/current admin role filter & force idempotency hooks exist.
+	for _, want := range []string{
+		"PROTECTED_ROLES=",
+		"WHERE oid = 10 OR rolname IN ('postgres', current_user)",
+		"EXISTING_ROLE_IDENTS=",
+		"skipped CREATE/ALTER ROLE WITH for target bootstrap/current admin role(s)",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("expected globals filter to contain %q", want)
+		}
+	}
 }

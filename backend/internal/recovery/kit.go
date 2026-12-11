@@ -876,20 +876,56 @@ if [ "${SUPACOVE_APPLY_GLOBALS:-0}" = "1" ]; then
     echo "Refusing to apply globals over an existing cluster; set SUPACOVE_GLOBALS_FORCE=1 to proceed." >&2
     exit 1
   fi
+  PROTECTED_ROLES=$(psql --dbname="$TARGET_URL" -X -v ON_ERROR_STOP=1 -At -c "SELECT DISTINCT quote_ident(rolname) FROM pg_roles WHERE oid = 10 OR rolname IN ('postgres', current_user)") || {
+    echo "ERROR: could not inspect protected admin roles on target cluster." >&2
+    exit 1
+  }
+  EXISTING_ROLE_IDENTS=""
+  if [ "${SUPACOVE_GLOBALS_FORCE:-0}" = "1" ]; then
+    EXISTING_ROLE_IDENTS=$(psql --dbname="$TARGET_URL" -X -v ON_ERROR_STOP=1 -At -c "SELECT DISTINCT quote_ident(rolname) FROM pg_roles WHERE rolname NOT LIKE 'pg_%'") || {
+      echo "ERROR: could not list existing roles on target cluster." >&2
+      exit 1
+    }
+  fi
   GLOBALS_RAW="$WORK_DIR/globals.raw.sql"
   GLOBALS_SQL="$WORK_DIR/globals.sql"
   age --decrypt -i "$AGE_IDENTITY_FILE" -o "$GLOBALS_RAW" "$GLOBALS_FILE"
   [ -s "$GLOBALS_RAW" ] || { echo "ERROR: decrypted globals SQL is empty." >&2; exit 1; }
-  if [ "${SUPACOVE_APPLY_TABLESPACES:-0}" = "1" ]; then
-    cp "$GLOBALS_RAW" "$GLOBALS_SQL"
-  else
-    : > "$GLOBALS_SQL"
-    while IFS= read -r GLINE || [ -n "$GLINE" ]; do
+  NL='
+'
+  PROTECTED_NL="${NL}${PROTECTED_ROLES}${NL}"
+  EXISTING_NL="${NL}${EXISTING_ROLE_IDENTS}${NL}"
+  SKIPPED_PROTECTED=0
+  : > "$GLOBALS_SQL"
+  while IFS= read -r GLINE || [ -n "$GLINE" ]; do
+    if [ "${SUPACOVE_APPLY_TABLESPACES:-0}" != "1" ]; then
       case "$GLINE" in
         "CREATE TABLESPACE "*|"ALTER TABLESPACE "*|"DROP TABLESPACE "*|"GRANT "*" ON TABLESPACE "*|"REVOKE "*" ON TABLESPACE "*|"COMMENT ON TABLESPACE "*|"SECURITY LABEL ON TABLESPACE "*) continue ;;
       esac
-      printf '%s\n' "$GLINE" >> "$GLOBALS_SQL"
-    done < "$GLOBALS_RAW"
+    fi
+    case "$GLINE" in
+      "CREATE ROLE "*";")
+        ROLE_TOK=${GLINE#"CREATE ROLE "}
+        ROLE_TOK=${ROLE_TOK%";"}
+        case "$PROTECTED_NL" in
+          *"${NL}${ROLE_TOK}${NL}"*) SKIPPED_PROTECTED=1; continue ;;
+        esac
+        case "$EXISTING_NL" in
+          *"${NL}${ROLE_TOK}${NL}"*) continue ;;
+        esac
+        ;;
+      "ALTER ROLE "*" WITH "*)
+        ROLE_TOK=${GLINE#"ALTER ROLE "}
+        ROLE_TOK=${ROLE_TOK%%" WITH "*}
+        case "$PROTECTED_NL" in
+          *"${NL}${ROLE_TOK}${NL}"*) SKIPPED_PROTECTED=1; continue ;;
+        esac
+        ;;
+    esac
+    printf '%s\n' "$GLINE" >> "$GLOBALS_SQL"
+  done < "$GLOBALS_RAW"
+  if [ "$SKIPPED_PROTECTED" = "1" ]; then
+    echo "Note: skipped CREATE/ALTER ROLE WITH for target bootstrap/current admin role(s) to preserve active restore credentials."
   fi
   psql --dbname="$TARGET_URL" -X -v ON_ERROR_STOP=1 -f "$GLOBALS_SQL" || {
     echo "ERROR: failed applying companion globals SQL to target cluster." >&2
