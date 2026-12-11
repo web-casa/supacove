@@ -18,6 +18,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -175,16 +177,45 @@ func fatal(log *slog.Logger, err error) {
 	os.Exit(1)
 }
 
-// detectPGBin finds a PostgreSQL SERVER installation (initdb/pg_ctl), most
-// recent major first, across the standard Debian/PGDG locations.
+// detectPGBin finds a complete PostgreSQL SERVER installation
+// (initdb/pg_ctl/postgres/pg_restore/psql), most recent numeric major first,
+// across the standard Debian/PGDG /usr/lib/postgresql/<major>/bin locations.
 func detectPGBin() (string, error) {
-	for major := 19; major >= 14; major-- {
-		dir := fmt.Sprintf("/usr/lib/postgresql/%d/bin", major)
-		if st, err := os.Stat(filepath.Join(dir, "initdb")); err == nil && !st.IsDir() {
-			return dir, nil
+	entries, err := os.ReadDir("/usr/lib/postgresql")
+	if err != nil {
+		return "", fmt.Errorf("read /usr/lib/postgresql: %w", err)
+	}
+	type candidate struct {
+		major int
+		dir   string
+	}
+	var cands []candidate
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		maj, err := strconv.Atoi(e.Name())
+		if err != nil || maj < 14 {
+			continue
+		}
+		dir := filepath.Join("/usr/lib/postgresql", e.Name(), "bin")
+		complete := true
+		for _, bin := range []string{"initdb", "pg_ctl", "postgres", "pg_restore", "psql"} {
+			st, serr := os.Stat(filepath.Join(dir, bin))
+			if serr != nil || st.IsDir() {
+				complete = false
+				break
+			}
+		}
+		if complete {
+			cands = append(cands, candidate{major: maj, dir: dir})
 		}
 	}
-	return "", errors.New("searched /usr/lib/postgresql/{19..14}/bin")
+	if len(cands) == 0 {
+		return "", errors.New("no complete PostgreSQL server installation found under /usr/lib/postgresql/*/bin")
+	}
+	sort.Slice(cands, func(i, j int) bool { return cands[i].major > cands[j].major })
+	return cands[0].dir, nil
 }
 
 func runServe() error {
@@ -238,6 +269,7 @@ func runServe() error {
 	runner.SetLocalKeep(cfg.LocalKeep)
 	runner.SetJobTimeout(cfg.JobTimeout)
 	runner.SetFailedArtifactTTL(time.Duration(cfg.FailedArtifactTTLHours) * time.Hour)
+	runner.SetDumpOptions(cfg.DumpCompress, cfg.DumpStatistics)
 	runner.SetStatsRecorder(stats.New(store.DB))
 	// Encrypt any legacy plaintext webhook/heartbeat URLs in place. Failure
 	// does not block startup (legacy plaintext remains readable via
@@ -274,7 +306,7 @@ func runServe() error {
 			var derr error
 			pgBin, derr = detectPGBin()
 			if derr != nil {
-				return fmt.Errorf("SB_VERIFY_ENABLED is set but no PostgreSQL server installation was found (%w); install postgresql-18 or set SB_VERIFY_PGBIN", derr)
+				return fmt.Errorf("SB_VERIFY_ENABLED is set but no PostgreSQL server installation was found (%w); install postgresql-19 or set SB_VERIFY_PGBIN", derr)
 			}
 		}
 		ver, verr := verifier.New(verifier.Config{PGBin: pgBin, BaseDir: filepath.Join(cfg.DataDir, "verify")})

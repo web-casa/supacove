@@ -100,6 +100,8 @@ type DestinationCreate =
   operations["createDestination"]["requestBody"]["content"]["application/json"];
 type ReconcileReport =
   operations["reconcileDestination"]["responses"]["200"]["content"]["application/json"];
+type SFTPHostKeyProbe =
+  operations["probeSFTPHostKey"]["responses"]["200"]["content"]["application/json"];
 
 export type {
   Overview,
@@ -119,6 +121,7 @@ export type {
   Destination,
   DestinationCreate,
   ReconcileReport,
+  SFTPHostKeyProbe,
 };
 
 export const api = {
@@ -207,6 +210,11 @@ export const api = {
   reconcileDestination: (id: number) =>
     request<ReconcileReport>(`/api/destinations/${id}/reconcile`, {
       method: "POST",
+    }),
+  probeSFTPHostKey: (endpoint: string) =>
+    request<SFTPHostKeyProbe>("/api/destinations/probe/sftp", {
+      method: "POST",
+      body: JSON.stringify({ endpoint }),
     }),
   /** null clears the assignment: backups stay on the instance. */
   assignDestination: (databaseId: number, destinationId: number | null) =>

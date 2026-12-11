@@ -10,7 +10,7 @@ import { Callout } from "fumadocs-ui/components/callout";
 <DocDiagram
   kind="runtime-modes"
   lang="en"
-  caption="Official distribution modes: the container image bundles PG 14–19 clients and the PG 18 verifier; standalone binaries fit bare-metal hosts without Docker."
+  caption="Official distribution modes: the container image bundles PG 14–19 clients and the PG 19 verifier; standalone binaries fit bare-metal hosts without Docker."
 />
 
 One Go binary with the console embedded, plus two external runtime dependencies (age ships as a Go library):
@@ -19,7 +19,7 @@ One Go binary with the console embedded, plus two external runtime dependencies 
 |---|---|---|
 | PostgreSQL client tools | `pg_dump` / `pg_restore` | 14–19 (in image; install locally for binaries) |
 | age (library) | encryption/decryption | Go library `filippo.io/age` built in (ML-KEM-768 + X25519 default, X25519 compatible) — **no** age CLI needed |
-| S3-compatible storage | remote commit (optional, recommended) | S3 / R2 / B2 / PGSTY Silo / RustFS / MinIO |
+| Remote storage destinations | remote commit (optional, recommended) | S3 / R2 / B2 / PGSTY Silo / RustFS / MinIO / SFTP / WebDAV |
 
 ## Prebuilt artifacts (recommended)
 
@@ -60,11 +60,11 @@ docker build --target runtime -t supacove:<tag> .
 
 <Callout>
 The release `runtime` stage is the Dockerfile's default (last) stage. It ships
-PostgreSQL 14–19 client tools plus the PostgreSQL 18 server binaries used by
-the optional embedded restore verifier (disabled by default unless
-`SB_VERIFY_ENABLED=1` and an age identity are configured; PostgreSQL 19 sources
-classify as `unsupported` on the PG 18 verifier). `Dockerfile.spike`
-is kept only as the ADR-004 feasibility spike.
+PostgreSQL 14–19 client tools plus the **PostgreSQL 19 server and contrib
+binaries** used by the optional embedded restore verifier (disabled by default
+unless `SB_VERIFY_ENABLED=1` and an age identity are configured; verifies
+archives from PostgreSQL 14–19 sources). `Dockerfile.spike` is kept only as
+the ADR-004 feasibility spike.
 </Callout>
 
 ## Source

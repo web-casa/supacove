@@ -40,6 +40,8 @@ import { Callout } from "fumadocs-ui/components/callout";
 | `SB_STAGING_QUOTA_BYTES` | `0`（不限） | 暂存硬配额；达到后新备份以磁盘类失败落库。即使为 0，仍保留 64 MiB 的文件系统空闲下限检查 |
 | `SB_JOB_TIMEOUT` | `6h` | 单个备份任务的墙钟预算（导出+上传+回读）。普通运行中超时按网络类失败落库并通知；**启动续传**超时则恢复为 interrupted（不通知）。`0` 关闭预算 |
 | `SB_FAILED_ARTIFACT_TTL_HOURS` | `72` | failed/canceled/interrupted 任务本地密文的回收宽限；`0` 永久保留 |
+| `SB_DUMP_COMPRESS` | 空（默认 gzip） | 可选 `pg_dump --compress` 规格（PG 16+），严格白名单：`gzip[:1-9]`、`lz4[:0-12]`、`zstd[:1-22]`、`zstd:long` 或 `zstd:level=1-22[,long]`（禁止 `none`）。设置后会选用 `pg_dump >= 16` 并将 `minRestoreMajor` 提升至 16，离线恢复机需具备对应编译支持的 `pg_restore >= 16` |
+| `SB_DUMP_STATISTICS` | `false` | 仅当源库与 `pg_dump` 均为 PostgreSQL 18+ 时附加 `--statistics` 导出优化器统计信息（开启后归档无法恢复到 PG ≤ 17） |
 
 ## 恢复验证（默认关闭）
 

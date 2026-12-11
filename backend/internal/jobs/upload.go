@@ -371,13 +371,19 @@ func (r *Runner) deleteRemoteBackup(ctx context.Context, backend storage.Backend
 }
 
 // deleteWithRetry performs up to three delete attempts (deletes are
-// idempotent; absent objects are success).
+// idempotent; absent objects are success). Refuses non-managed keys immediately.
 func (r *Runner) deleteWithRetry(ctx context.Context, backend storage.Backend, key string) error {
+	if err := storage.ValidateManagedKey(backend.Prefix(), key); err != nil {
+		return err
+	}
 	var lastErr error
 	for attempt := 1; attempt <= uploadAttempts; attempt++ {
 		lastErr = backend.Delete(ctx, key)
 		if lastErr == nil {
 			return nil
+		}
+		if errors.Is(lastErr, storage.ErrInvalidKey) || errors.Is(lastErr, storage.ErrCollectionRefused) {
+			return lastErr
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()

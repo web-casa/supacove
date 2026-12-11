@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -41,12 +40,14 @@ type Store struct {
 // compile-time assertion that the manager Uploader handles our reader types.
 
 // newGuardedHTTPClient returns an HTTP client bound to netguard.DialControl
-// for S3/R2/B2 calls. Redirect policy mirrors AWS SDK v2 defaults (follow
-// 307/308 temporary/permanent redirects only; suppress 301/302), while every
-// dial hop is independently checked by DialControl.
+// for S3/R2/B2 calls. Proxy MUST stay nil so HTTP_PROXY environment variables
+// can never bypass DialControl SSRF checks. Redirect policy mirrors AWS SDK v2
+// defaults (follow 307/308 temporary/permanent redirects only; suppress
+// 301/302), while every dial hop is independently checked by DialControl.
 func newGuardedHTTPClient() *http.Client {
 	return &http.Client{
 		Transport: &http.Transport{
+			Proxy: nil,
 			DialContext: (&net.Dialer{
 				Timeout:   15 * time.Second,
 				KeepAlive: 30 * time.Second,
@@ -140,7 +141,17 @@ func partSizeFor(size int64) int64 {
 // canceled ctx and silently no-ops; abortMultipart below compensates on a
 // detached context. Without a bucket lifecycle rule for incomplete
 // uploads, any abort that still fails leaves parts until manual cleanup.
+func validateS3Key(key string) error {
+	if key == "" || hasControlChars(key) || hasTraversalSegment(key) {
+		return fmt.Errorf("%w: invalid S3 key %q", ErrInvalidKey, key)
+	}
+	return nil
+}
+
 func (s *Store) Put(ctx context.Context, key string, r io.Reader, size int64) error {
+	if err := validateS3Key(key); err != nil {
+		return err
+	}
 	if size >= 0 && size < multipartThreshold {
 		_, err := s.client.PutObject(ctx, &s3.PutObjectInput{
 			Bucket:        aws.String(s.cfg.Bucket),
@@ -263,6 +274,9 @@ func IsNotFound(err error) bool { return errors.Is(err, errNotFound) }
 
 // Get implements Backend.
 func (s *Store) Get(ctx context.Context, key string) (io.ReadCloser, int64, error) {
+	if err := validateS3Key(key); err != nil {
+		return nil, 0, err
+	}
 	out, err := s.client.GetObject(ctx, &s3.GetObjectInput{
 		Bucket: aws.String(s.cfg.Bucket),
 		Key:    aws.String(key),
@@ -290,6 +304,9 @@ func (s *Store) Get(ctx context.Context, key string) (io.ReadCloser, int64, erro
 
 // Delete implements Backend. Absent keys are treated as success.
 func (s *Store) Delete(ctx context.Context, key string) error {
+	if err := validateS3Key(key); err != nil {
+		return err
+	}
 	_, err := s.client.DeleteObject(ctx, &s3.DeleteObjectInput{
 		Bucket: aws.String(s.cfg.Bucket),
 		Key:    aws.String(key),
@@ -342,51 +359,8 @@ func (s *Store) Presign(ctx context.Context, key string, ttl time.Duration) (str
 // DiagnosticTest writes a canary into the diagnostic namespace, reads it
 // back, verifies content, then deletes it — a live write/read/delete cycle
 // fully separate from the backup namespace (dev-plan Phase 3 task 2).
-func (s *Store) DiagnosticTest(ctx context.Context) (result error) {
-	key := s.cfg.DiagnosticKey()
-	body := fmt.Sprintf("supacove diagnostic %d", time.Now().UnixNano())
-	if err := s.Put(ctx, key, strings.NewReader(body), int64(len(body))); err != nil {
-		return fmt.Errorf("diagnostic write: %w", err)
-	}
-	// Once written, the canary is ours: clean it up on EVERY exit path so a
-	// failed diagnostic never leaves billable objects behind (round-3 review
-	// P2-06).
-	// result is the NAMED return: a cleanup failure after a clean read-back
-	// must still fail the test (it used to be assigned to a local variable
-	// the function never returned).
-	defer func() {
-		dctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if derr := s.Delete(dctx, key); derr != nil {
-			if result == nil {
-				result = fmt.Errorf("diagnostic cleanup: could not delete the canary %s: %w", key, derr)
-			} else {
-				result = fmt.Errorf("%w; ALSO failed to clean up canary %s: %w", result, key, derr)
-			}
-		}
-	}()
-	rc, size, err := s.Get(ctx, key)
-	if err != nil {
-		return fmt.Errorf("diagnostic read: %w", err)
-	}
-	got, err := io.ReadAll(io.LimitReader(rc, int64(len(body))+1))
-	rc.Close()
-	if err != nil {
-		return fmt.Errorf("diagnostic read body: %w", err)
-	}
-	if len(got) > len(body) {
-		result = fmt.Errorf("diagnostic read: response exceeded expected canary size (%d bytes)", len(body))
-		return result
-	}
-	if size >= 0 && int64(len(got)) != size {
-		result = fmt.Errorf("diagnostic read: size mismatch (%d vs %d)", len(got), size)
-		return result
-	}
-	if string(got) != body {
-		result = fmt.Errorf("diagnostic read: content mismatch")
-		return result
-	}
-	return nil
+func (s *Store) DiagnosticTest(ctx context.Context) error {
+	return runDiagnosticTest(ctx, s, s.cfg, nil)
 }
 
 // newStoreWithClient builds a Store over a caller-supplied client — the

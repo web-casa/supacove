@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -95,6 +96,7 @@ type Runner struct {
 	stopDone       chan struct{}
 	heartbeatURL   string
 	destMu         sync.Mutex
+	destStopped    bool
 	destBackends   map[int64]storage.Backend
 	backendFactory func(ctx context.Context, dest *Destination) (storage.Backend, error) // initialized in NewRunner
 	statsRecorder  *stats.Recorder
@@ -140,7 +142,7 @@ func NewRunner(store *db.Store, key []byte, stagingDir string, recipient func(ct
 		jobTimeout:        defaultJobTimeout,
 		failedArtifactTTL: defaultFailedArtifactTTL,
 		backendFactory: func(ctx context.Context, d *Destination) (storage.Backend, error) {
-			return storage.New(ctx, d.StorageConfig(), log)
+			return storage.NewBackend(ctx, d.StorageConfig(), log)
 		},
 	}
 }
@@ -597,6 +599,13 @@ func (r *Runner) SetFailedArtifactTTL(d time.Duration) { r.failedArtifactTTL = d
 // SetStatsRecorder wires the statistics persistence layer.
 func (r *Runner) SetStatsRecorder(sr *stats.Recorder) { r.statsRecorder = sr }
 
+// SetDumpOptions configures optional pg_dump compression and statistics flags
+// (SB_DUMP_COMPRESS and SB_DUMP_STATISTICS).
+func (r *Runner) SetDumpOptions(compress string, includeStatistics bool) {
+	r.cfg.DumpCompress = compress
+	r.cfg.DumpStatistics = includeStatistics
+}
+
 // Stop terminates the worker.
 func (r *Runner) Stop() {
 	// "Cancel once" and "every caller waits for completion" are two separate
@@ -610,6 +619,15 @@ func (r *Runner) Stop() {
 			cancel()
 		}
 		r.wg.Wait()
+		r.destMu.Lock()
+		r.destStopped = true
+		for id, b := range r.destBackends {
+			if cl, ok := b.(io.Closer); ok {
+				_ = cl.Close()
+			}
+			delete(r.destBackends, id)
+		}
+		r.destMu.Unlock()
 		close(r.stopDone)
 	})
 	<-r.stopDone
@@ -916,7 +934,10 @@ func (r *Runner) runJob(ctx context.Context, jobID, dbID int64) {
 	// by settleCtxGone.)
 	dumpStart := time.Now().UTC()
 	result, err := r.cfg.Run(ctx, jobID, dumper.Target{
-		Conn: ci, ServerMajor: test.ServerMajor, Recipient: recipient,
+		Conn:                      ci,
+		ServerMajor:               test.ServerMajor,
+		Recipient:                 recipient,
+		StandardConformingStrings: deps.StandardConformingStrings,
 	})
 	if err != nil {
 		if r.settleCtxGone(ctx, jobID) {
@@ -949,21 +970,27 @@ func (r *Runner) runJob(ctx context.Context, jobID, dbID int64) {
 		Source: manifest.Source{Host: ci.Host, Port: ci.Port, DBName: ci.DBName, ServerVersion: test.ServerVersion,
 			PhysicalSizeBytes: deps.SourceDBBytes},
 		Backup: manifest.Backup{
-			Mode: "full", Format: "pg_dump custom (-Fc)",
-			Compression:  "zlib/gzip (custom-format default; algorithm set by the pg_dump build)",
-			ToolVersions: manifest.ToolVersions{PGDump: result.DumpToolVer, ClientMajor: result.ClientMajor, Age: "filippo.io/age"},
+			Mode:              "full",
+			Format:            "pg_dump custom (-Fc)",
+			Compression:       result.Compression,
+			IncludeStatistics: result.IncludeStatistics,
+			MinRestoreMajor:   result.MinRestoreMajor,
+			MinTargetMajor:    result.MinTargetMajor,
+			ToolVersions:      manifest.ToolVersions{PGDump: result.DumpToolVer, ClientMajor: result.ClientMajor, Age: "filippo.io/age"},
 			RestoreNote: fmt.Sprintf(
-				"restore into PostgreSQL >= %d; restoring into OLDER majors than the dumping client major (%d) is NOT guaranteed by PostgreSQL and has NOT been verified by this tool",
-				result.ClientMajor, result.ClientMajor),
+				"restore with pg_restore >= %d into PostgreSQL >= %d; restoring into OLDER majors than the source/required target major is NOT guaranteed by PostgreSQL and has NOT been verified by this tool",
+				max(result.MinRestoreMajor, result.ClientMajor), max(result.MinTargetMajor, test.ServerMajor)),
 		},
 		Selection: manifest.Selection{Rule: "entire database (all user schemas); foreign-table DATA is NOT included (definitions only); large objects included"},
 		Dependencies: manifest.Deps{
-			Extensions:       toManifestExts(deps.Extensions),
-			Roles:            deps.Roles,
-			HasLargeObjects:  deps.HasLargeObjects,
-			HasForeignTables: deps.HasForeignTables,
-			ServerEncoding:   deps.ServerEncoding,
-			TableCount:       deps.TableCount,
+			Extensions:                toManifestExts(deps.Extensions),
+			Roles:                     deps.Roles,
+			HasLargeObjects:           deps.HasLargeObjects,
+			HasForeignTables:          deps.HasForeignTables,
+			ServerEncoding:            deps.ServerEncoding,
+			TableCount:                deps.TableCount,
+			StandardConformingStrings: deps.StandardConformingStrings,
+			DefaultToastCompression:   deps.DefaultToastCompression,
 		},
 		Verification: manifest.Verification{
 			RestoreVerified: false,
@@ -1076,12 +1103,17 @@ func (r *Runner) runJob(ctx context.Context, jobID, dbID int64) {
 	// startup backfill regenerates missing kits.
 	kitPath := manifestPath + ".restore.sh"
 	kitScript := recovery.GenerateRestoreScriptWithTables(recovery.KitInput{
-		BackupUUID:       fmt.Sprintf("job-%d", jobID),
-		Platform:         detectedPlatform,
-		ArtifactFileName: filepath.Base(result.ArtifactPath),
-		SHA256:           result.SHA256,
-		KeyID:            result.EncryptedTo,
-		Recipient:        recipient,
+		BackupUUID:                fmt.Sprintf("job-%d", jobID),
+		Platform:                  detectedPlatform,
+		ArtifactFileName:          filepath.Base(result.ArtifactPath),
+		SHA256:                    result.SHA256,
+		KeyID:                     result.EncryptedTo,
+		Recipient:                 recipient,
+		MinRestoreMajor:           result.MinRestoreMajor,
+		MinTargetMajor:            result.MinTargetMajor,
+		Compression:               result.Compression,
+		StandardConformingStrings: deps.StandardConformingStrings,
+		ClientMajor:               result.ClientMajor,
 	}, deps.TableCount)
 	if kwerr := durableWriteFile(kitPath, []byte(kitScript)); kwerr != nil {
 		r.log.Error("recovery kit generation failed", "job", jobID, "err", kwerr)

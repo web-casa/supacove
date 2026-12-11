@@ -43,6 +43,7 @@ manifest 的 `backupId` 是实例内标识（`job-N`），不是桶内对象键�
   `SELECT timescaledb_pre_restore();` →
   `age -d -i <id> <file> | pg_restore --dbname=<target> --no-owner --exit-on-error`（禁止 `-j`）
   → `SELECT timescaledb_post_restore();`。
+- **PostgreSQL 19 与压缩/统计门禁**：当归档声明 `minRestoreMajor`（如 PG 19、启用 `SB_DUMP_COMPRESS=zstd/lz4` 的 PG 16+，或启用 `SB_DUMP_STATISTICS` 的 PG 18+）时，`restore.sh` 会在写入前校验本机 `pg_restore --version` 及归档 TOC，版本不足直接退出码 3；若旧源库曾关闭 `standard_conforming_strings` 且由 `pg_dump < 19` 导出，脚本会拒绝直接写入 PG 19+ 目标库，防止字符串转义静默破坏。
 - **PostgreSQL ≤ 16 恢复目标与对象存储清理**：恢复到 PG ≤ 16 服务器时请使用
   匹配目标主版本的 `pg_restore`（`pg_restore 17+` 默认会下发 `SET transaction_timeout = 0;`，
   PG ≤ 16 不识别）。另建议在 S3 桶上配置 1–7 天的 `AbortIncompleteMultipartUpload`

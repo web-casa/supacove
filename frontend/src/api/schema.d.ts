@@ -267,6 +267,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/destinations/probe/sftp": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Probe an SFTP host's SSH public key and SHA-256 fingerprint without authenticating. */
+        post: operations["probeSFTPHostKey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/destinations/{id}": {
         parameters: {
             query?: never;
@@ -359,7 +376,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Stream the local staged artifact (local-only backups). */
+        /** Stream the backup ciphertext from local staging or proxy-stream from remote SFTP/WebDAV/S3 storage. */
         get: operations["downloadTask"];
         put?: never;
         post?: never;
@@ -766,11 +783,14 @@ export interface components {
             id: number;
             name: string;
             /** @enum {string} */
-            platform: "s3" | "r2" | "b2";
+            platform: "s3" | "r2" | "b2" | "sftp" | "webdav";
             endpoint?: string;
             region?: string;
             bucket: string;
             prefix?: string;
+            authMode?: string;
+            hostKey?: string;
+            insecureSkipHostKey?: boolean;
             verifyReadback?: boolean;
             keepRemote: number;
             keepDays: number;
@@ -788,21 +808,53 @@ export interface components {
              * @default s3
              * @enum {string}
              */
-            platform: "s3" | "r2" | "b2";
-            /** @description Required for r2/b2. */
+            platform: "s3" | "r2" | "b2" | "sftp" | "webdav";
+            /** @description Required for r2/b2/sftp/webdav. */
             endpoint?: string;
             region?: string;
+            /** @description S3 bucket name, SFTP remote base directory, or WebDAV remote subdirectory. */
             bucket: string;
             prefix?: string;
+            /** @description S3 Access Key ID, or SFTP/WebDAV username. */
             accessKey: string;
-            /** Format: password */
+            /**
+             * Format: password
+             * @description S3 Secret Access Key, SFTP password or PEM private key, or WebDAV password.
+             */
             secretKey: string;
+            /**
+             * @description Authentication mode for SFTP (`password` or `private_key`) or WebDAV (`basic`).
+             * @enum {string}
+             */
+            authMode?: "password" | "private_key" | "basic";
+            /** @description Pinned SSH host key (`SHA256:...` fingerprint or OpenSSH public key line) for SFTP. */
+            hostKey?: string;
+            /**
+             * Format: password
+             * @description Optional passphrase for an encrypted SFTP private key.
+             */
+            passphrase?: string;
+            /**
+             * @description Explicit opt-in to skip SFTP SSH host key verification (not recommended outside trusted private networks).
+             * @default false
+             */
+            insecureSkipHostKey: boolean;
             /** @default true */
             verifyReadback: boolean;
             /** @default 10 */
             keepRemote: number;
             /** @default 0 */
             keepDays: number;
+        };
+        SFTPProbeRequest: {
+            /** @description SFTP host and optional port (`host[:port]` or `sftp://host[:port]`). */
+            endpoint: string;
+        };
+        SFTPProbeResponse: {
+            endpoint: string;
+            fingerprint: string;
+            keyType: string;
+            publicKey: string;
         };
         DestinationAssign: {
             /**
@@ -1649,6 +1701,58 @@ export interface operations {
             500: components["responses"]["Internal"];
         };
     };
+    probeSFTPHostKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SFTPProbeRequest"];
+            };
+        };
+        responses: {
+            /** @description Server host key captured. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SFTPProbeResponse"];
+                };
+            };
+            /** @description Invalid endpoint or blocked by netguard. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Could not reach SFTP host or complete SSH handshake. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Rate limited. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            500: components["responses"]["Internal"];
+        };
+    };
     deleteDestination: {
         parameters: {
             query?: never;
@@ -1826,7 +1930,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description Not remotely committed (`not_remotely_committed`), or its destination was deleted (`destination_removed`). */
+            /** @description Not remotely committed (`not_remotely_committed`), destination deleted (`destination_removed`), or platform does not support presigned URLs (`presign_unsupported` — use `/tasks/{id}/download` instead). */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -1862,6 +1966,15 @@ export interface operations {
             };
             /** @description Unknown id or artifact gone. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Remote destination removed or remote object size mismatch (`remote_object_mismatch`). */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

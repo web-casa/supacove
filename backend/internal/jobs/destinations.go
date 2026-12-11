@@ -6,47 +6,86 @@ package jobs
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
-	"fmt"
+	"io"
 	"strings"
 
 	"github.com/web-casa/supacove/backend/internal/crypto"
 	"github.com/web-casa/supacove/backend/internal/storage"
 )
 
+const secretEnvelopeV2Prefix = "sbv2:"
+
+type secretEnvelopeV2 struct {
+	Secret     string `json:"secret"`
+	Passphrase string `json:"passphrase,omitempty"`
+}
+
+func encodeDestinationSecret(secret, passphrase string) ([]byte, error) {
+	if passphrase == "" && !strings.HasPrefix(secret, secretEnvelopeV2Prefix) {
+		return []byte(secret), nil
+	}
+	raw, err := json.Marshal(secretEnvelopeV2{Secret: secret, Passphrase: passphrase}) //nolint:gosec // G117: marshaled exclusively for immediate AES-GCM encryption at rest; never logged or serialized to API
+	if err != nil {
+		return nil, err
+	}
+	return append([]byte(secretEnvelopeV2Prefix), raw...), nil
+}
+
+func decodeDestinationSecret(plain []byte) (secret, passphrase string, err error) {
+	if rest, ok := strings.CutPrefix(string(plain), secretEnvelopeV2Prefix); ok {
+		var env secretEnvelopeV2
+		if err := json.Unmarshal([]byte(rest), &env); err == nil && (env.Secret != "" || env.Passphrase != "") {
+			return env.Secret, env.Passphrase, nil
+		}
+		// Backwards compatibility: if a legacy raw secret literally started with
+		// "sbv2:" (and is not a valid envelope), return it verbatim.
+		return string(plain), "", nil
+	}
+	return string(plain), "", nil
+}
+
 // DestinationView is the API-safe destination (no secrets).
 type DestinationView struct {
-	ID             int64  `json:"id"`
-	Name           string `json:"name"`
-	Platform       string `json:"platform"`
-	Endpoint       string `json:"endpoint"`
-	Region         string `json:"region"`
-	Bucket         string `json:"bucket"`
-	Prefix         string `json:"prefix"`
-	VerifyReadback bool   `json:"verifyReadback"`
-	KeepRemote     int    `json:"keepRemote"`
-	KeepDays       int    `json:"keepDays"`
-	CreatedAt      int64  `json:"createdAt"`
-	UpdatedAt      int64  `json:"updatedAt"`
+	ID                  int64  `json:"id"`
+	Name                string `json:"name"`
+	Platform            string `json:"platform"`
+	Endpoint            string `json:"endpoint"`
+	Region              string `json:"region"`
+	Bucket              string `json:"bucket"`
+	Prefix              string `json:"prefix"`
+	AuthMode            string `json:"authMode"`
+	HostKey             string `json:"hostKey"`
+	InsecureSkipHostKey bool   `json:"insecureSkipHostKey"`
+	VerifyReadback      bool   `json:"verifyReadback"`
+	KeepRemote          int    `json:"keepRemote"`
+	KeepDays            int    `json:"keepDays"`
+	CreatedAt           int64  `json:"createdAt"`
+	UpdatedAt           int64  `json:"updatedAt"`
 }
 
 // Destination is the full destination including the DECRYPTED secret —
 // exists only inside the process, never serialized to the API.
 type Destination struct {
-	ID             int64
-	Name           string
-	Platform       string
-	Endpoint       string
-	Region         string
-	Bucket         string
-	Prefix         string
-	AccessKey      string
-	SecretKey      string
-	VerifyReadback bool
-	KeepRemote     int
-	KeepDays       int
-	CreatedAt      int64
-	UpdatedAt      int64
+	ID                  int64
+	Name                string
+	Platform            string
+	Endpoint            string
+	Region              string
+	Bucket              string
+	Prefix              string
+	AccessKey           string
+	SecretKey           string
+	AuthMode            string
+	HostKey             string
+	Passphrase          string
+	InsecureSkipHostKey bool
+	VerifyReadback      bool
+	KeepRemote          int
+	KeepDays            int
+	CreatedAt           int64
+	UpdatedAt           int64
 }
 
 // View returns the API-safe projection.
@@ -54,7 +93,9 @@ func (d *Destination) View() *DestinationView {
 	return &DestinationView{
 		ID: d.ID, Name: d.Name, Platform: d.Platform, Endpoint: d.Endpoint,
 		Region: d.Region, Bucket: d.Bucket, Prefix: d.Prefix,
-		VerifyReadback: d.VerifyReadback, KeepRemote: d.KeepRemote,
+		AuthMode: d.AuthMode, HostKey: d.HostKey,
+		InsecureSkipHostKey: d.InsecureSkipHostKey,
+		VerifyReadback:      d.VerifyReadback, KeepRemote: d.KeepRemote,
 		KeepDays: d.KeepDays, CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt,
 	}
 }
@@ -62,24 +103,47 @@ func (d *Destination) View() *DestinationView {
 // StorageConfig builds the storage-layer configuration.
 func (d *Destination) StorageConfig() storage.Config {
 	return storage.Config{
-		Platform:  d.Platform,
-		Endpoint:  d.Endpoint,
-		Region:    d.Region,
-		Bucket:    d.Bucket,
-		Prefix:    d.Prefix,
-		AccessKey: d.AccessKey,
-		SecretKey: d.SecretKey,
+		Platform:            d.Platform,
+		Endpoint:            d.Endpoint,
+		Region:              d.Region,
+		Bucket:              d.Bucket,
+		Prefix:              d.Prefix,
+		AccessKey:           d.AccessKey,
+		SecretKey:           d.SecretKey,
+		AuthMode:            d.AuthMode,
+		HostKey:             d.HostKey,
+		Passphrase:          d.Passphrase,
+		InsecureSkipHostKey: d.InsecureSkipHostKey,
 	}
 }
 
-// Secrets returns the credential values for redaction.
+// Secrets returns every sensitive credential value (including passphrase and
+// individual PEM lines for SSH private keys) for redaction.
 func (d *Destination) Secrets() []string {
-	return []string{d.SecretKey, d.AccessKey}
+	out := make([]string, 0, 4)
+	if d.SecretKey != "" {
+		out = append(out, d.SecretKey)
+		if strings.Contains(d.SecretKey, "\n") {
+			for _, line := range strings.Split(d.SecretKey, "\n") {
+				trimmed := strings.TrimSpace(line)
+				if len(trimmed) >= 12 && !strings.HasPrefix(trimmed, "-----") {
+					out = append(out, trimmed)
+				}
+			}
+		}
+	}
+	if d.Passphrase != "" {
+		out = append(out, d.Passphrase)
+	}
+	if d.AccessKey != "" {
+		out = append(out, d.AccessKey)
+	}
+	return out
 }
 
 const destColumns = `id, name, platform, endpoint, region, bucket, prefix,
-	access_key, secret_encrypted, verify_readback, keep_remote, keep_days,
-	created_at, updated_at`
+	access_key, secret_encrypted, auth_mode, host_key, insecure_skip_host_key,
+	verify_readback, keep_remote, keep_days, created_at, updated_at`
 
 var ErrDestinationNotFound = errors.New("destination not found")
 var ErrDestinationNameExists = errors.New("destination name already exists")
@@ -101,27 +165,37 @@ func (r *Runner) CreateDestination(ctx context.Context, in Destination, verify b
 		return 0, err
 	}
 	if verify {
-		store, err := storage.New(ctx, cfg, r.log)
+		backend, err := storage.NewBackend(ctx, cfg, r.log)
 		if err != nil {
 			return 0, err
 		}
-		if err := store.DiagnosticTest(ctx); err != nil {
-			return 0, fmt.Errorf("diagnostic test failed: %w", err)
+		if cl, ok := backend.(io.Closer); ok {
+			defer func() { _ = cl.Close() }()
+		}
+		if diag, ok := backend.(storage.DiagnosticTester); ok {
+			if err := diag.DiagnosticTest(ctx); err != nil {
+				return 0, err
+			}
 		}
 	}
-	enc, err := crypto.Encrypt(r.key, []byte(in.SecretKey))
+	plainSecret, err := encodeDestinationSecret(cfg.SecretKey, cfg.Passphrase)
+	if err != nil {
+		return 0, err
+	}
+	enc, err := crypto.Encrypt(r.key, plainSecret)
 	if err != nil {
 		return 0, err
 	}
 	var id int64
 	err = r.authDB.QueryRowContext(ctx,
 		`INSERT INTO destinations (name, platform, endpoint, region, bucket, prefix,
-		    access_key, secret_encrypted, verify_readback, keep_remote, keep_days,
-		    created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, strftime('%s','now'), strftime('%s','now'))
+		    access_key, secret_encrypted, auth_mode, host_key, insecure_skip_host_key,
+		    verify_readback, keep_remote, keep_days, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, strftime('%s','now'), strftime('%s','now'))
 		 RETURNING id`,
 		in.Name, cfg.Platform, cfg.Endpoint, cfg.Region, cfg.Bucket, cfg.Prefix,
-		in.AccessKey, enc, boolToInt(in.VerifyReadback),
+		cfg.AccessKey, enc, cfg.AuthMode, cfg.HostKey, boolToInt(cfg.InsecureSkipHostKey),
+		boolToInt(in.VerifyReadback),
 		clampKeep(in.KeepRemote, 1), maxInt(in.KeepDays, 0)).Scan(&id)
 	if err != nil {
 		if strings.Contains(err.Error(), "idx_destinations_name_live") ||
@@ -137,11 +211,12 @@ func (r *Runner) CreateDestination(ctx context.Context, in Destination, verify b
 func (r *Runner) GetDestination(ctx context.Context, id int64) (*Destination, error) {
 	var d Destination
 	var enc string
-	var verify int
+	var verify, skipHK int
 	err := r.authDB.QueryRowContext(ctx,
 		`SELECT `+destColumns+` FROM destinations WHERE id = ? AND deleted_at IS NULL`, id).
 		Scan(&d.ID, &d.Name, &d.Platform, &d.Endpoint, &d.Region, &d.Bucket, &d.Prefix,
-			&d.AccessKey, &enc, &verify, &d.KeepRemote, &d.KeepDays, &d.CreatedAt, &d.UpdatedAt)
+			&d.AccessKey, &enc, &d.AuthMode, &d.HostKey, &skipHK,
+			&verify, &d.KeepRemote, &d.KeepDays, &d.CreatedAt, &d.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrDestinationNotFound
 	}
@@ -152,7 +227,13 @@ func (r *Runner) GetDestination(ctx context.Context, id int64) (*Destination, er
 	if err != nil {
 		return nil, errors.New("destination secret unreadable — the master secret changed; re-create the destination")
 	}
-	d.SecretKey = string(plain)
+	secret, passphrase, err := decodeDestinationSecret(plain)
+	if err != nil {
+		return nil, errors.New("destination secret envelope unreadable; re-create the destination")
+	}
+	d.SecretKey = secret
+	d.Passphrase = passphrase
+	d.InsecureSkipHostKey = skipHK == 1
 	d.VerifyReadback = verify == 1
 	return &d, nil
 }
@@ -161,6 +242,7 @@ func (r *Runner) GetDestination(ctx context.Context, id int64) (*Destination, er
 func (r *Runner) ListDestinations(ctx context.Context) ([]*DestinationView, error) {
 	rows, err := r.authDB.QueryContext(ctx, `
 		SELECT id, name, platform, endpoint, region, bucket, prefix,
+		       auth_mode, host_key, insecure_skip_host_key,
 		       verify_readback, keep_remote, keep_days, created_at, updated_at
 		FROM destinations WHERE deleted_at IS NULL ORDER BY id`)
 	if err != nil {
@@ -170,11 +252,14 @@ func (r *Runner) ListDestinations(ctx context.Context) ([]*DestinationView, erro
 	var out []*DestinationView
 	for rows.Next() {
 		d := &DestinationView{}
+		var skipHK int
 		if err := rows.Scan(&d.ID, &d.Name, &d.Platform, &d.Endpoint, &d.Region,
-			&d.Bucket, &d.Prefix, &d.VerifyReadback, &d.KeepRemote, &d.KeepDays,
+			&d.Bucket, &d.Prefix, &d.AuthMode, &d.HostKey, &skipHK,
+			&d.VerifyReadback, &d.KeepRemote, &d.KeepDays,
 			&d.CreatedAt, &d.UpdatedAt); err != nil {
 			return nil, err
 		}
+		d.InsecureSkipHostKey = skipHK == 1
 		out = append(out, d)
 	}
 	return out, rows.Err()
@@ -236,6 +321,10 @@ func (r *Runner) DestinationForDatabase(ctx context.Context, dbID int64) (*Desti
 // Tests can replace the factory via SetBackendFactory.
 func (r *Runner) BuildBackend(ctx context.Context, dest *Destination) (storage.Backend, error) {
 	r.destMu.Lock()
+	if r.destStopped {
+		r.destMu.Unlock()
+		return nil, errors.New("runner is stopped")
+	}
 	if b, ok := r.destBackends[dest.ID]; ok {
 		r.destMu.Unlock()
 		return b, nil
@@ -251,8 +340,18 @@ func (r *Runner) BuildBackend(ctx context.Context, dest *Destination) (storage.B
 		return nil, err
 	}
 	r.destMu.Lock()
+	if r.destStopped {
+		r.destMu.Unlock()
+		if cl, ok := b.(io.Closer); ok {
+			_ = cl.Close()
+		}
+		return nil, errors.New("runner is stopped")
+	}
 	if existing, ok := r.destBackends[dest.ID]; ok {
 		r.destMu.Unlock()
+		if cl, ok := b.(io.Closer); ok {
+			_ = cl.Close()
+		}
 		return existing, nil
 	}
 	r.destBackends[dest.ID] = b

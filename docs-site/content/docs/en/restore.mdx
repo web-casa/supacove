@@ -51,6 +51,7 @@ or `supabase` overrides a kit's default. Walkthrough:
   timescaledb;` → `SELECT timescaledb_pre_restore();` → `age -d -i <id>
   <file> | pg_restore --dbname=<target> --no-owner --exit-on-error` (without
   `-j`) → `SELECT timescaledb_post_restore();`.
+- **PostgreSQL 19, compression & statistics gates**: when the manifest records `minRestoreMajor` (e.g. PG 19, `SB_DUMP_COMPRESS=zstd/lz4` requiring PG 16+, or `SB_DUMP_STATISTICS` requiring PG 18+), `restore.sh` checks `pg_restore --version` and verifies the archive TOC before touching the target database (exiting 3 if too old). For legacy archives dumped by `pg_dump < 19` from servers with `standard_conforming_strings=off`, the script refuses to restore directly into PostgreSQL 19+ to prevent silent literal corruption.
 - **PostgreSQL ≤ 16 restore targets**: use a `pg_restore` major matching the
   target server (PG 17+ `pg_restore` emits `SET transaction_timeout = 0;`,
   which PostgreSQL ≤ 16 rejects). For S3 buckets, add an

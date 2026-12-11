@@ -4,6 +4,21 @@ All notable changes to SupaCove (formerly supabackup).
 
 ## [Unreleased]
 
+## [0.4.0] — 2026-12-11
+
+### Added
+- **SFTP & WebDAV storage destinations**:
+  - Added native `sftp` (`github.com/pkg/sftp` + `golang.org/x/crypto/ssh`) and zero-dependency RFC 4918 `webdav` storage backends alongside `s3`, `r2`, and `b2`.
+  - SFTP supports password and SSH private key authentication (including passphrase-encrypted keys sealed in a backwards-compatible `sbv2:` AES-GCM envelope), fail-closed SSH host key pinning with one-click `POST /api/destinations/probe/sftp` (rate-limited, SSRF-guarded) and an explicit opt-in `insecureSkipHostKey` toggle with UI warnings, modern host key algorithms only, symlink containment, atomic temp-file renames, and managed-key delete allowlisting.
+  - WebDAV supports URLs with base paths, recursive `MKCOL`, atomic `PUT` + `MOVE` commits, pre-delete `PROPFIND Depth: 0` non-collection guards, disabled HTTP proxy bypass, and strict same-origin non-downgrading redirect checks.
+  - Added unified proxy streaming download fallback on `GET /api/tasks/{id}/download` for SFTP/WebDAV destinations when local staging has been pruned (validating remote size with `409 remote_object_mismatch`), while `GET /api/tasks/{id}/download-url` returns `409 presign_unsupported`.
+  - Updated frontend Storage & Backups UI for all 5 platforms (`s3`, `r2`, `b2`, `sftp`, `webdav`) with dynamic fields, SFTP fingerprint probing, and direct proxy downloads.
+- **Full PostgreSQL 19 feature support**:
+  - Upgraded the container image's embedded restore verifier from PG 18 to `postgresql-19` + `postgresql-contrib-19` (with `create_main_cluster = false` and build-time binary assertions), supporting automatic restore verification of PostgreSQL 14–19 sources.
+  - Added `SB_DUMP_COMPRESS` (empty/gzip default; strict allowlist `gzip[:1-9]`, `lz4[:0-12]`, `zstd[:1-22]`, `zstd:long`, `zstd:level=1-22[,long]`) and `SB_DUMP_STATISTICS` (opt-in `--statistics` on PG 18+); recorded actual compression, `includeStatistics`, `minRestoreMajor`, `minTargetMajor`, `standardConformingStrings`, and `defaultToastCompression` in backup manifests.
+  - Added PG 19 `standard_conforming_strings=off` protection: prefers `pg_dump >= 19` for pre-19 `scs=off` sources and gates incompatible pre-19 dumps in both the embedded verifier and generated `restore.sh` kits.
+  - Optimized embedded verification with pre-`initdb` `postgres --version` fast rejection, `--no-data-checksums` on throwaway PG 18+ clusters, non-system dependency role pre-creation, and surfaced `filteredSupabaseTOC` errors.
+
 ## [0.3.0] — 2026-12-10
 
 ### Added

@@ -37,16 +37,27 @@ const (
 
 // Defines values for DestinationPlatform.
 const (
-	DestinationPlatformB2 DestinationPlatform = "b2"
-	DestinationPlatformR2 DestinationPlatform = "r2"
-	DestinationPlatformS3 DestinationPlatform = "s3"
+	DestinationPlatformB2     DestinationPlatform = "b2"
+	DestinationPlatformR2     DestinationPlatform = "r2"
+	DestinationPlatformS3     DestinationPlatform = "s3"
+	DestinationPlatformSftp   DestinationPlatform = "sftp"
+	DestinationPlatformWebdav DestinationPlatform = "webdav"
+)
+
+// Defines values for DestinationCreateAuthMode.
+const (
+	Basic      DestinationCreateAuthMode = "basic"
+	Password   DestinationCreateAuthMode = "password"
+	PrivateKey DestinationCreateAuthMode = "private_key"
 )
 
 // Defines values for DestinationCreatePlatform.
 const (
-	DestinationCreatePlatformB2 DestinationCreatePlatform = "b2"
-	DestinationCreatePlatformR2 DestinationCreatePlatform = "r2"
-	DestinationCreatePlatformS3 DestinationCreatePlatform = "s3"
+	DestinationCreatePlatformB2     DestinationCreatePlatform = "b2"
+	DestinationCreatePlatformR2     DestinationCreatePlatform = "r2"
+	DestinationCreatePlatformS3     DestinationCreatePlatform = "s3"
+	DestinationCreatePlatformSftp   DestinationCreatePlatform = "sftp"
+	DestinationCreatePlatformWebdav DestinationCreatePlatform = "webdav"
 )
 
 // Defines values for HealthStatusStatus.
@@ -240,18 +251,21 @@ type DatabaseList struct {
 
 // Destination defines model for Destination.
 type Destination struct {
-	Bucket         string              `json:"bucket"`
-	CreatedAt      int64               `json:"createdAt"`
-	Endpoint       *string             `json:"endpoint,omitempty"`
-	Id             int64               `json:"id"`
-	KeepDays       int                 `json:"keepDays"`
-	KeepRemote     int                 `json:"keepRemote"`
-	Name           string              `json:"name"`
-	Platform       DestinationPlatform `json:"platform"`
-	Prefix         *string             `json:"prefix,omitempty"`
-	Region         *string             `json:"region,omitempty"`
-	UpdatedAt      int64               `json:"updatedAt"`
-	VerifyReadback *bool               `json:"verifyReadback,omitempty"`
+	AuthMode            *string             `json:"authMode,omitempty"`
+	Bucket              string              `json:"bucket"`
+	CreatedAt           int64               `json:"createdAt"`
+	Endpoint            *string             `json:"endpoint,omitempty"`
+	HostKey             *string             `json:"hostKey,omitempty"`
+	Id                  int64               `json:"id"`
+	InsecureSkipHostKey *bool               `json:"insecureSkipHostKey,omitempty"`
+	KeepDays            int                 `json:"keepDays"`
+	KeepRemote          int                 `json:"keepRemote"`
+	Name                string              `json:"name"`
+	Platform            DestinationPlatform `json:"platform"`
+	Prefix              *string             `json:"prefix,omitempty"`
+	Region              *string             `json:"region,omitempty"`
+	UpdatedAt           int64               `json:"updatedAt"`
+	VerifyReadback      *bool               `json:"verifyReadback,omitempty"`
 }
 
 // DestinationPlatform defines model for Destination.Platform.
@@ -265,20 +279,40 @@ type DestinationAssign struct {
 
 // DestinationCreate defines model for DestinationCreate.
 type DestinationCreate struct {
+	// AccessKey S3 Access Key ID, or SFTP/WebDAV username.
 	AccessKey string `json:"accessKey"`
-	Bucket    string `json:"bucket"`
 
-	// Endpoint Required for r2/b2.
-	Endpoint       *string                    `json:"endpoint,omitempty"`
-	KeepDays       *int                       `json:"keepDays,omitempty"`
-	KeepRemote     *int                       `json:"keepRemote,omitempty"`
-	Name           string                     `json:"name"`
-	Platform       *DestinationCreatePlatform `json:"platform,omitempty"`
-	Prefix         *string                    `json:"prefix,omitempty"`
-	Region         *string                    `json:"region,omitempty"`
-	SecretKey      string                     `json:"secretKey"`
-	VerifyReadback *bool                      `json:"verifyReadback,omitempty"`
+	// AuthMode Authentication mode for SFTP (`password` or `private_key`) or WebDAV (`basic`).
+	AuthMode *DestinationCreateAuthMode `json:"authMode,omitempty"`
+
+	// Bucket S3 bucket name, SFTP remote base directory, or WebDAV remote subdirectory.
+	Bucket string `json:"bucket"`
+
+	// Endpoint Required for r2/b2/sftp/webdav.
+	Endpoint *string `json:"endpoint,omitempty"`
+
+	// HostKey Pinned SSH host key (`SHA256:...` fingerprint or OpenSSH public key line) for SFTP.
+	HostKey *string `json:"hostKey,omitempty"`
+
+	// InsecureSkipHostKey Explicit opt-in to skip SFTP SSH host key verification (not recommended outside trusted private networks).
+	InsecureSkipHostKey *bool  `json:"insecureSkipHostKey,omitempty"`
+	KeepDays            *int   `json:"keepDays,omitempty"`
+	KeepRemote          *int   `json:"keepRemote,omitempty"`
+	Name                string `json:"name"`
+
+	// Passphrase Optional passphrase for an encrypted SFTP private key.
+	Passphrase *string                    `json:"passphrase,omitempty"`
+	Platform   *DestinationCreatePlatform `json:"platform,omitempty"`
+	Prefix     *string                    `json:"prefix,omitempty"`
+	Region     *string                    `json:"region,omitempty"`
+
+	// SecretKey S3 Secret Access Key, SFTP password or PEM private key, or WebDAV password.
+	SecretKey      string `json:"secretKey"`
+	VerifyReadback *bool  `json:"verifyReadback,omitempty"`
 }
+
+// DestinationCreateAuthMode Authentication mode for SFTP (`password` or `private_key`) or WebDAV (`basic`).
+type DestinationCreateAuthMode string
 
 // DestinationCreatePlatform defines model for DestinationCreate.Platform.
 type DestinationCreatePlatform string
@@ -399,6 +433,20 @@ type ReconcileReport struct {
 	Orphaned      *[]string `json:"orphaned,omitempty"`
 	RemoteObjects int       `json:"remoteObjects"`
 	Uncommitted   *[]string `json:"uncommitted,omitempty"`
+}
+
+// SFTPProbeRequest defines model for SFTPProbeRequest.
+type SFTPProbeRequest struct {
+	// Endpoint SFTP host and optional port (`host[:port]` or `sftp://host[:port]`).
+	Endpoint string `json:"endpoint"`
+}
+
+// SFTPProbeResponse defines model for SFTPProbeResponse.
+type SFTPProbeResponse struct {
+	Endpoint    string `json:"endpoint"`
+	Fingerprint string `json:"fingerprint"`
+	KeyType     string `json:"keyType"`
+	PublicKey   string `json:"publicKey"`
 }
 
 // ScheduleConfig defines model for ScheduleConfig.
@@ -629,6 +677,9 @@ type PutDatabaseScheduleJSONRequestBody = ScheduleUpdate
 // CreateDestinationJSONRequestBody defines body for CreateDestination for application/json ContentType.
 type CreateDestinationJSONRequestBody = DestinationCreate
 
+// ProbeSFTPHostKeyJSONRequestBody defines body for ProbeSFTPHostKey for application/json ContentType.
+type ProbeSFTPHostKeyJSONRequestBody = SFTPProbeRequest
+
 // CreateWebhookJSONRequestBody defines body for CreateWebhook for application/json ContentType.
 type CreateWebhookJSONRequestBody = WebhookCreate
 
@@ -685,6 +736,9 @@ type ServerInterface interface {
 	// Create a destination after a live diagnostic test.
 	// (POST /destinations)
 	CreateDestination(w http.ResponseWriter, r *http.Request)
+	// Probe an SFTP host's SSH public key and SHA-256 fingerprint without authenticating.
+	// (POST /destinations/probe/sftp)
+	ProbeSFTPHostKey(w http.ResponseWriter, r *http.Request)
 	// Soft-delete a destination (refused while a database uses it or an upload is in flight).
 	// (DELETE /destinations/{id})
 	DeleteDestination(w http.ResponseWriter, r *http.Request, id int64)
@@ -721,7 +775,7 @@ type ServerInterface interface {
 	// Request cancellation of a pending or running job.
 	// (POST /tasks/{id}/cancel)
 	CancelTask(w http.ResponseWriter, r *http.Request, id int64)
-	// Stream the local staged artifact (local-only backups).
+	// Stream the backup ciphertext from local staging or proxy-stream from remote SFTP/WebDAV/S3 storage.
 	// (GET /tasks/{id}/download)
 	DownloadTask(w http.ResponseWriter, r *http.Request, id int64)
 	// Presigned GET URL for a remotely committed backup (15 min).
@@ -847,6 +901,12 @@ func (_ Unimplemented) CreateDestination(w http.ResponseWriter, r *http.Request)
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
+// Probe an SFTP host's SSH public key and SHA-256 fingerprint without authenticating.
+// (POST /destinations/probe/sftp)
+func (_ Unimplemented) ProbeSFTPHostKey(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
 // Soft-delete a destination (refused while a database uses it or an upload is in flight).
 // (DELETE /destinations/{id})
 func (_ Unimplemented) DeleteDestination(w http.ResponseWriter, r *http.Request, id int64) {
@@ -919,7 +979,7 @@ func (_ Unimplemented) CancelTask(w http.ResponseWriter, r *http.Request, id int
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
-// Stream the local staged artifact (local-only backups).
+// Stream the backup ciphertext from local staging or proxy-stream from remote SFTP/WebDAV/S3 storage.
 // (GET /tasks/{id}/download)
 func (_ Unimplemented) DownloadTask(w http.ResponseWriter, r *http.Request, id int64) {
 	w.WriteHeader(http.StatusNotImplemented)
@@ -1371,6 +1431,26 @@ func (siw *ServerInterfaceWrapper) CreateDestination(w http.ResponseWriter, r *h
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.CreateDestination(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ProbeSFTPHostKey operation middleware
+func (siw *ServerInterfaceWrapper) ProbeSFTPHostKey(w http.ResponseWriter, r *http.Request) {
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, CookieAuthScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ProbeSFTPHostKey(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -2051,6 +2131,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/destinations", wrapper.CreateDestination)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/destinations/probe/sftp", wrapper.ProbeSFTPHostKey)
 	})
 	r.Group(func(r chi.Router) {
 		r.Delete(options.BaseURL+"/destinations/{id}", wrapper.DeleteDestination)
@@ -2848,6 +2931,59 @@ func (response CreateDestination500JSONResponse) VisitCreateDestinationResponse(
 	return json.NewEncoder(w).Encode(response)
 }
 
+type ProbeSFTPHostKeyRequestObject struct {
+	Body *ProbeSFTPHostKeyJSONRequestBody
+}
+
+type ProbeSFTPHostKeyResponseObject interface {
+	VisitProbeSFTPHostKeyResponse(w http.ResponseWriter) error
+}
+
+type ProbeSFTPHostKey200JSONResponse SFTPProbeResponse
+
+func (response ProbeSFTPHostKey200JSONResponse) VisitProbeSFTPHostKeyResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type ProbeSFTPHostKey400JSONResponse Error
+
+func (response ProbeSFTPHostKey400JSONResponse) VisitProbeSFTPHostKeyResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type ProbeSFTPHostKey422JSONResponse Error
+
+func (response ProbeSFTPHostKey422JSONResponse) VisitProbeSFTPHostKeyResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(422)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type ProbeSFTPHostKey429JSONResponse Error
+
+func (response ProbeSFTPHostKey429JSONResponse) VisitProbeSFTPHostKeyResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(429)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type ProbeSFTPHostKey500JSONResponse struct{ InternalJSONResponse }
+
+func (response ProbeSFTPHostKey500JSONResponse) VisitProbeSFTPHostKeyResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
 type DeleteDestinationRequestObject struct {
 	Id int64 `json:"id"`
 }
@@ -3258,6 +3394,15 @@ func (response DownloadTask404JSONResponse) VisitDownloadTaskResponse(w http.Res
 	return json.NewEncoder(w).Encode(response)
 }
 
+type DownloadTask409JSONResponse Error
+
+func (response DownloadTask409JSONResponse) VisitDownloadTaskResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
 type DownloadTask500JSONResponse struct{ InternalJSONResponse }
 
 func (response DownloadTask500JSONResponse) VisitDownloadTaskResponse(w http.ResponseWriter) error {
@@ -3603,6 +3748,9 @@ type StrictServerInterface interface {
 	// Create a destination after a live diagnostic test.
 	// (POST /destinations)
 	CreateDestination(ctx context.Context, request CreateDestinationRequestObject) (CreateDestinationResponseObject, error)
+	// Probe an SFTP host's SSH public key and SHA-256 fingerprint without authenticating.
+	// (POST /destinations/probe/sftp)
+	ProbeSFTPHostKey(ctx context.Context, request ProbeSFTPHostKeyRequestObject) (ProbeSFTPHostKeyResponseObject, error)
 	// Soft-delete a destination (refused while a database uses it or an upload is in flight).
 	// (DELETE /destinations/{id})
 	DeleteDestination(ctx context.Context, request DeleteDestinationRequestObject) (DeleteDestinationResponseObject, error)
@@ -3639,7 +3787,7 @@ type StrictServerInterface interface {
 	// Request cancellation of a pending or running job.
 	// (POST /tasks/{id}/cancel)
 	CancelTask(ctx context.Context, request CancelTaskRequestObject) (CancelTaskResponseObject, error)
-	// Stream the local staged artifact (local-only backups).
+	// Stream the backup ciphertext from local staging or proxy-stream from remote SFTP/WebDAV/S3 storage.
 	// (GET /tasks/{id}/download)
 	DownloadTask(ctx context.Context, request DownloadTaskRequestObject) (DownloadTaskResponseObject, error)
 	// Presigned GET URL for a remotely committed backup (15 min).
@@ -4134,6 +4282,37 @@ func (sh *strictHandler) CreateDestination(w http.ResponseWriter, r *http.Reques
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(CreateDestinationResponseObject); ok {
 		if err := validResponse.VisitCreateDestinationResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ProbeSFTPHostKey operation middleware
+func (sh *strictHandler) ProbeSFTPHostKey(w http.ResponseWriter, r *http.Request) {
+	var request ProbeSFTPHostKeyRequestObject
+
+	var body ProbeSFTPHostKeyJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.ProbeSFTPHostKey(ctx, request.(ProbeSFTPHostKeyRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ProbeSFTPHostKey")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ProbeSFTPHostKeyResponseObject); ok {
+		if err := validResponse.VisitProbeSFTPHostKeyResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

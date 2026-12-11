@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/web-casa/supacove/backend/internal/i18n"
 	"github.com/web-casa/supacove/backend/internal/jobs"
 	"github.com/web-casa/supacove/backend/internal/redact"
+	"github.com/web-casa/supacove/backend/internal/storage"
 )
 
 // Phase 3 API surface: destinations (BYOS), reconciliation and downloads.
@@ -28,19 +30,25 @@ func destViewToAPI(d *jobs.DestinationView) api.Destination {
 	endpoint := d.Endpoint
 	region := d.Region
 	prefix := d.Prefix
+	authMode := d.AuthMode
+	hostKey := d.HostKey
+	skipHK := d.InsecureSkipHostKey
 	return api.Destination{
-		Id:             d.ID,
-		Name:           d.Name,
-		Platform:       api.DestinationPlatform(d.Platform),
-		Endpoint:       &endpoint,
-		Region:         &region,
-		Bucket:         d.Bucket,
-		Prefix:         &prefix,
-		VerifyReadback: &d.VerifyReadback,
-		KeepRemote:     d.KeepRemote,
-		KeepDays:       d.KeepDays,
-		CreatedAt:      d.CreatedAt,
-		UpdatedAt:      d.UpdatedAt,
+		Id:                  d.ID,
+		Name:                d.Name,
+		Platform:            api.DestinationPlatform(d.Platform),
+		Endpoint:            &endpoint,
+		Region:              &region,
+		Bucket:              d.Bucket,
+		Prefix:              &prefix,
+		AuthMode:            &authMode,
+		HostKey:             &hostKey,
+		InsecureSkipHostKey: &skipHK,
+		VerifyReadback:      &d.VerifyReadback,
+		KeepRemote:          d.KeepRemote,
+		KeepDays:            d.KeepDays,
+		CreatedAt:           d.CreatedAt,
+		UpdatedAt:           d.UpdatedAt,
 	}
 }
 
@@ -72,15 +80,23 @@ func (a *apiService) CreateDestination(ctx context.Context, request api.CreateDe
 	if body.KeepDays != nil && *body.KeepDays < 0 {
 		return api.CreateDestination400JSONResponse{Code: "invalid_request", Message: i18n.T(ctx, "keepDays must be non-negative", "keepDays 不能为负数")}, nil
 	}
+	authMode := ""
+	if body.AuthMode != nil {
+		authMode = string(*body.AuthMode)
+	}
 	in := jobs.Destination{
-		Name:      body.Name,
-		Platform:  platform,
-		Endpoint:  derefString(body.Endpoint),
-		Region:    derefString(body.Region),
-		Bucket:    body.Bucket,
-		Prefix:    derefString(body.Prefix),
-		AccessKey: body.AccessKey,
-		SecretKey: body.SecretKey,
+		Name:                body.Name,
+		Platform:            platform,
+		Endpoint:            derefString(body.Endpoint),
+		Region:              derefString(body.Region),
+		Bucket:              body.Bucket,
+		Prefix:              derefString(body.Prefix),
+		AccessKey:           body.AccessKey,
+		SecretKey:           body.SecretKey,
+		AuthMode:            authMode,
+		HostKey:             derefString(body.HostKey),
+		Passphrase:          derefString(body.Passphrase),
+		InsecureSkipHostKey: body.InsecureSkipHostKey != nil && *body.InsecureSkipHostKey,
 		// The contract's default is true: an omitted field must not store false.
 		VerifyReadback: body.VerifyReadback == nil || *body.VerifyReadback,
 		KeepRemote:     derefInt(body.KeepRemote, 10),
@@ -97,8 +113,8 @@ func (a *apiService) CreateDestination(ctx context.Context, request api.CreateDe
 		// localized first (they never contain secrets); everything else —
 		// provider diagnostics that may echo the endpoint — is secret
 		// -redacted before returning.
-		msg := destinationMsg(ctx, err, []string{in.SecretKey, in.AccessKey})
-		if strings.Contains(msg, "diagnostic test failed") {
+		msg := destinationMsg(ctx, err, in.Secrets())
+		if errors.Is(err, storage.ErrDiagnosticFailed) {
 			return api.CreateDestination422JSONResponse{Code: "diagnostic_test_failed",
 				Message: msg}, nil
 		}
@@ -113,6 +129,48 @@ func (a *apiService) CreateDestination(ctx context.Context, request api.CreateDe
 	a.srv.log.Info("destination created", "id", id, "name", dest.Name,
 		"platform", dest.Platform, "bucket", dest.Bucket)
 	return api.CreateDestination201JSONResponse(fullDestToAPI(dest)), nil
+}
+
+// ProbeSFTPHostKey probes an SFTP server's SSH public key and SHA-256
+// fingerprint without authenticating, guarded by netguard and a dedicated
+// sliding-window rate limiter.
+func (a *apiService) ProbeSFTPHostKey(ctx context.Context, request api.ProbeSFTPHostKeyRequestObject) (api.ProbeSFTPHostKeyResponseObject, error) {
+	if request.Body == nil || strings.TrimSpace(request.Body.Endpoint) == "" {
+		return api.ProbeSFTPHostKey400JSONResponse{
+			Code:    "invalid_request",
+			Message: i18n.T(ctx, "SFTP endpoint is required (host[:port])", "请填写 SFTP 主机地址（host[:port]）"),
+		}, nil
+	}
+	if !a.srv.allowSFTPProbe() {
+		return api.ProbeSFTPHostKey429JSONResponse{
+			Code:    "rate_limited",
+			Message: i18n.T(ctx, "too many SFTP probe requests; try again later", "SFTP 指纹探测过于频繁，请稍后再试"),
+		}, nil
+	}
+	norm, err := storage.NormalizeSFTPEndpoint(request.Body.Endpoint)
+	if err != nil {
+		return api.ProbeSFTPHostKey400JSONResponse{
+			Code:    "invalid_request",
+			Message: destinationMsg(ctx, err, nil),
+		}, nil
+	}
+	res, err := storage.ProbeSFTPHostKey(ctx, norm)
+	if err != nil {
+		a.srv.log.Warn("sftp host key probe failed", "endpoint", norm, "err", err)
+		return api.ProbeSFTPHostKey422JSONResponse{
+			Code: "probe_failed",
+			Message: i18n.T(ctx,
+				"could not probe SFTP host key; check host, port, firewall, and SSH server availability",
+				"无法探测 SFTP 主机指纹；请检查主机地址、端口、防火墙与 SSH 服务状态"),
+		}, nil
+	}
+	a.srv.log.Info("sftp host key probed", "endpoint", res.Endpoint, "key_type", res.KeyType, "fingerprint", res.Fingerprint)
+	return api.ProbeSFTPHostKey200JSONResponse{
+		Endpoint:    res.Endpoint,
+		Fingerprint: res.Fingerprint,
+		KeyType:     res.KeyType,
+		PublicKey:   res.PublicKey,
+	}, nil
 }
 
 func (a *apiService) DeleteDestination(ctx context.Context, request api.DeleteDestinationRequestObject) (api.DeleteDestinationResponseObject, error) {
@@ -255,6 +313,14 @@ func (a *apiService) GetTaskDownloadURL(ctx context.Context, request api.GetTask
 	}
 	const ttl = 15 * time.Minute
 	url, err := backend.Presign(ctx, t.RemoteObjectKey, ttl)
+	if errors.Is(err, storage.ErrPresignUnsupported) {
+		return api.GetTaskDownloadURL409JSONResponse{
+			Code: "presign_unsupported",
+			Message: i18n.T(ctx,
+				"this storage platform does not support presigned URLs; download via /api/tasks/{id}/download instead",
+				"该存储平台不支持预签名下载链接，请改用 /api/tasks/{id}/download 流式下载"),
+		}, nil
+	}
 	if err != nil {
 		a.srv.log.Error("presign failed", "err", err)
 		return api.GetTaskDownloadURL500JSONResponse{InternalJSONResponse: internalBody(ctx)}, nil
@@ -265,9 +331,10 @@ func (a *apiService) GetTaskDownloadURL(ctx context.Context, request api.GetTask
 	}, nil
 }
 
-// DownloadTask streams a LOCAL staged artifact for local-only backups
-// (remote-committed backups use presigned URLs). The path must resolve
-// under the staging directory.
+// DownloadTask streams a backup ciphertext from local staging when present,
+// falling back to an O(1)-memory streaming proxy from remote storage (SFTP,
+// WebDAV, or S3) when the local copy has been pruned and the task is remotely
+// committed.
 func (a *apiService) DownloadTask(ctx context.Context, request api.DownloadTaskRequestObject) (api.DownloadTaskResponseObject, error) {
 	t, err := jobs.GetTask(a.srv.store.DB, request.Id)
 	if errors.Is(err, jobs.ErrNotFound) {
@@ -278,29 +345,98 @@ func (a *apiService) DownloadTask(ctx context.Context, request api.DownloadTaskR
 		return api.DownloadTask500JSONResponse{InternalJSONResponse: internalBody(ctx)}, nil
 	}
 	if t.Status != "succeeded" {
-		return api.DownloadTask404JSONResponse{Code: "not_available", Message: i18n.T(ctx, "no local artifact for this task", "该任务没有本地工件")}, nil
+		return api.DownloadTask404JSONResponse{Code: "not_available", Message: i18n.T(ctx, "no artifact available for this task", "该任务没有可下载工件")}, nil
 	}
+
+	// 1) Fast path: local staged ciphertext exists.
 	artifactPath, err := a.srv.runner.TaskArtifactPath(ctx, request.Id)
 	if err != nil {
 		a.srv.log.Error("task artifact path", "job", request.Id, "err", err)
 		return api.DownloadTask500JSONResponse{InternalJSONResponse: internalBody(ctx)}, nil
 	}
-	if artifactPath == "" {
-		return api.DownloadTask404JSONResponse{Code: "not_available",
-			Message: i18n.T(ctx, "no local artifact for this task", "该任务没有本地工件")}, nil
+	if artifactPath != "" {
+		if f, st, oerr := openUnderStaging(a.srv.stagingDir, artifactPath); oerr == nil {
+			return api.DownloadTask200ApplicationoctetStreamResponse{
+				Body: f,
+				Headers: api.DownloadTask200ResponseHeaders{
+					ContentDisposition: fmt.Sprintf(`attachment; filename="backup-job%d.dump.age"`, request.Id),
+				},
+				ContentLength: st.Size(),
+			}, nil
+		}
 	}
-	f, st, err := openUnderStaging(a.srv.stagingDir, artifactPath)
+
+	// 2) Remote streaming proxy fallback (essential for SFTP/WebDAV where
+	// presigned URLs do not exist, and convenient for pruned local artifacts).
+	if t.RemoteState != "committed" || t.DestinationID <= 0 || t.RemoteObjectKey == "" {
+		return api.DownloadTask404JSONResponse{Code: "not_available",
+			Message: i18n.T(ctx, "artifact file no longer present", "工件文件已不存在")}, nil
+	}
+	backend, err := a.srv.runner.BuildBackendByID(ctx, t.DestinationID)
+	if errors.Is(err, jobs.ErrDestinationNotFound) {
+		return api.DownloadTask409JSONResponse{
+			Code: "destination_removed",
+			Message: i18n.T(ctx,
+				"the destination this backup was uploaded to has been deleted; fetch the object from the remote store directly",
+				"这份备份所在的目的地已被删除；请直接从远端存储获取该对象"),
+		}, nil
+	}
 	if err != nil {
-		a.srv.log.Error("download open failed (containment or absence)", "job", request.Id, "err", err)
-		return api.DownloadTask404JSONResponse{Code: "not_available", Message: i18n.T(ctx, "artifact file no longer present", "工件文件已不存在")}, nil
+		a.srv.log.Error("remote download backend", "job", request.Id, "err", err)
+		return api.DownloadTask500JSONResponse{InternalJSONResponse: internalBody(ctx)}, nil
+	}
+	// Bound remote proxy transfers so a stalled client cannot hold an SFTP or
+	// WebDAV read slot indefinitely (cancel fires when Close() runs or the
+	// hard cap expires).
+	dlCtx, dlCancel := context.WithTimeout(ctx, 30*time.Minute)
+	rc, remoteSize, err := backend.Get(dlCtx, t.RemoteObjectKey)
+	if err != nil {
+		dlCancel()
+		if storage.IsNotFound(err) {
+			return api.DownloadTask404JSONResponse{Code: "not_available",
+				Message: i18n.T(ctx, "remote backup object no longer present", "远端备份对象已不存在")}, nil
+		}
+		a.srv.log.Error("remote proxy get failed", "job", request.Id, "err", err)
+		return api.DownloadTask500JSONResponse{InternalJSONResponse: internalBody(ctx)}, nil
+	}
+	if remoteSize >= 0 && t.ArtifactSize > 0 && remoteSize != t.ArtifactSize {
+		_ = rc.Close()
+		dlCancel()
+		a.srv.log.Warn("remote proxy object size mismatch", "job", request.Id, "remote_size", remoteSize, "expected_size", t.ArtifactSize)
+		return api.DownloadTask409JSONResponse{
+			Code: "remote_object_mismatch",
+			Message: i18n.T(ctx,
+				"remote object size does not match the recorded backup size",
+				"远端对象大小与备份记录不一致，已拒绝下载"),
+		}, nil
+	}
+	// Only emit Content-Length when the remote backend reported a positive exact
+	// size; when unknown (e.g. chunked WebDAV -1), pass 0 so net/http streams
+	// chunked without risking a mismatched Content-Length header.
+	contentLength := int64(0)
+	if remoteSize > 0 {
+		contentLength = remoteSize
 	}
 	return api.DownloadTask200ApplicationoctetStreamResponse{
-		Body: f,
+		Body: &cancelOnCloseReader{ReadCloser: rc, cancel: dlCancel},
 		Headers: api.DownloadTask200ResponseHeaders{
 			ContentDisposition: fmt.Sprintf(`attachment; filename="backup-job%d.dump.age"`, request.Id),
 		},
-		ContentLength: st.Size(),
+		ContentLength: contentLength,
 	}, nil
+}
+
+type cancelOnCloseReader struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (c *cancelOnCloseReader) Close() error {
+	err := c.ReadCloser.Close()
+	if c.cancel != nil {
+		c.cancel()
+	}
+	return err
 }
 
 // DownloadRecoveryKit streams the generated restore.sh recovery kit for a

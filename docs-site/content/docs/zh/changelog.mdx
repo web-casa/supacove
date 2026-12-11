@@ -7,6 +7,21 @@ import { Callout } from "fumadocs-ui/components/callout";
 
 本页汇总 SupaCove 的关键版本演进与即将发布的变更；完整技术明细见仓库根目录 `CHANGELOG.md`。
 
+## v0.4.0（2026-12-11）
+
+### 新增能力
+- **原生 SFTP 与 WebDAV 存储目的地**：除 S3 / R2 / B2 外，现已支持将加密备份直接上传至任意 OpenSSH SFTP 服务器或 RFC 4918 WebDAV 服务（如 Nextcloud、OwnCloud、Caddy、Nginx WebDAV）。
+  - **SFTP 安全与可靠性**：支持密码与 SSH 私钥（含可选口令，`sbv2:` AES-GCM 信封加密落盘）；默认 fail-closed 主机指纹固定校验（附带 `POST /api/destinations/probe/sftp` 一键探测与限流）并提供显式告警开关 `insecureSkipHostKey`；强制现代 SSH 主机密钥算法（禁用 `ssh-rsa`/`ssh-dss`）、防符号链接越界、临时文件原子重命名、受管路径白名单删除与 `netguard` SSRF 拨号拦截。
+  - **WebDAV 安全与可靠性**：零外部依赖原生 RFC 4918 实现，支持带基础路径的 URL、递归 `MKCOL`、`PUT` + `MOVE` 原子提交、删除前 `PROPFIND Depth: 0` 拒绝误删目录集合、禁用 HTTP 代理绕过与严格同源不降级重定向校验。
+  - **统一代理流式下载**：SFTP/WebDAV 调用 `/download-url` 返回 `409 presign_unsupported`；控制台与 `/api/tasks/{id}/download` 自动支持本地缺失时以 O(1) 内存从远端代理流式下载并校验对象大小（不一致返回 `409 remote_object_mismatch`）。
+- **PostgreSQL 19 完整特性支持**：
+  - **内嵌 PG 19 恢复验证器**：容器镜像升级内置 `postgresql-19` 与 `postgresql-contrib-19`（构建期禁用默认主集群并断言全部 5 个服务端工具与 `pg_dump 19`），现可直接对 PostgreSQL 14–19 源库执行自动恢复验证。
+  - **前置快检与角色/速度优化**：验证器在 `initdb` 之前通过 `postgres --version` 快速拦截不兼容主版本；PG 18+ 临时验证库自动附加 `--no-data-checksums`；恢复前自动以 `NOLOGIN NOSUPERUSER` 预建非系统依赖角色。
+  - **`standard_conforming_strings=off` 兼容保护**：元数据自动采集 `SHOW standard_conforming_strings` 与 `SHOW default_toast_compression`；遇到 pre-19 且关闭 `standard_conforming_strings` 的源库时自动优选 `pg_dump >= 19`，并在验证器与 `restore.sh` 中对旧客户端产物写入 PG 19+ 目标库设置明确门禁。
+  - **可选现代压缩与统计信息导出**：新增 `SB_DUMP_COMPRESS`（默认保持标准 gzip 兼容，可选白名单 `gzip[:1-9]` / `lz4[:0-12]` / `zstd[:1-22]` / `zstd:long` / `zstd:level=1-22[,long]`）与 `SB_DUMP_STATISTICS`（PG 18+ 附加 `--statistics`）；manifest 记录真实压缩规格、`includeStatistics`、`minRestoreMajor` 与 `minTargetMajor`，`restore.sh` 同时校验本机 `pg_restore` 主版本、目标库 `server_version_num` 并预检 TOC。
+
+---
+
 ## v0.3.0（2026-12-10）
 
 <DocShot

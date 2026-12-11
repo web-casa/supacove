@@ -477,6 +477,43 @@ paths:
                 $ref: "#/components/schemas/Error"
         "500":
           $ref: "#/components/responses/Internal"
+  /destinations/probe/sftp:
+    post:
+      operationId: probeSFTPHostKey
+      summary: Probe an SFTP host's SSH public key and SHA-256 fingerprint without authenticating.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SFTPProbeRequest"
+      responses:
+        "200":
+          description: Server host key captured.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SFTPProbeResponse"
+        "400":
+          description: Invalid endpoint or blocked by netguard.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: Could not reach SFTP host or complete SSH handshake.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          description: Rate limited.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/Internal"
   /destinations/{id}:
     delete:
       operationId: deleteDestination
@@ -610,7 +647,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "409":
-          description: Not remotely committed (`not_remotely_committed`), or its destination was deleted (`destination_removed`).
+          description: Not remotely committed (`not_remotely_committed`), destination deleted (`destination_removed`), or platform does not support presigned URLs (`presign_unsupported` — use `/tasks/{id}/download` instead).
           content:
             application/json:
               schema:
@@ -620,7 +657,7 @@ paths:
   /tasks/{id}/download:
     get:
       operationId: downloadTask
-      summary: Stream the local staged artifact (local-only backups).
+      summary: Stream the backup ciphertext from local staging or proxy-stream from remote SFTP/WebDAV/S3 storage.
       parameters:
         - name: id
           in: path
@@ -639,6 +676,12 @@ paths:
               schema: { type: string, format: binary }
         "404":
           description: Unknown id or artifact gone.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: Remote destination removed or remote object size mismatch (`remote_object_mismatch`).
           content:
             application/json:
               schema:
@@ -1322,7 +1365,7 @@ components:
           type: string
         platform:
           type: string
-          enum: [s3, r2, b2]
+          enum: [s3, r2, b2, sftp, webdav]
         endpoint:
           type: string
         region:
@@ -1331,6 +1374,12 @@ components:
           type: string
         prefix:
           type: string
+        authMode:
+          type: string
+        hostKey:
+          type: string
+        insecureSkipHostKey:
+          type: boolean
         verifyReadback:
           type: boolean
         keepRemote:
@@ -1361,26 +1410,47 @@ components:
           maxLength: 100
         platform:
           type: string
-          enum: [s3, r2, b2]
+          enum: [s3, r2, b2, sftp, webdav]
           default: s3
         endpoint:
           type: string
-          description: Required for r2/b2.
+          description: Required for r2/b2/sftp/webdav.
         region:
           type: string
         bucket:
           type: string
-          minLength: 3
-          maxLength: 63
+          minLength: 1
+          maxLength: 512
+          description: S3 bucket name, SFTP remote base directory, or WebDAV remote subdirectory.
         prefix:
           type: string
         accessKey:
           type: string
-          minLength: 3
+          minLength: 1
+          description: S3 Access Key ID, or SFTP/WebDAV username.
         secretKey:
           type: string
-          minLength: 8
+          minLength: 1
+          maxLength: 8192
           format: password
+          description: S3 Secret Access Key, SFTP password or PEM private key, or WebDAV password.
+        authMode:
+          type: string
+          enum: [password, private_key, basic]
+          description: Authentication mode for SFTP (`password` or `private_key`) or WebDAV (`basic`).
+        hostKey:
+          type: string
+          maxLength: 4096
+          description: Pinned SSH host key (`SHA256:...` fingerprint or OpenSSH public key line) for SFTP.
+        passphrase:
+          type: string
+          maxLength: 1024
+          format: password
+          description: Optional passphrase for an encrypted SFTP private key.
+        insecureSkipHostKey:
+          type: boolean
+          default: false
+          description: Explicit opt-in to skip SFTP SSH host key verification (not recommended outside trusted private networks).
         verifyReadback:
           type: boolean
           default: true
@@ -1392,6 +1462,27 @@ components:
           type: integer
           default: 0
           minimum: 0
+    SFTPProbeRequest:
+      type: object
+      required: [endpoint]
+      properties:
+        endpoint:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: SFTP host and optional port (`host[:port]` or `sftp://host[:port]`).
+    SFTPProbeResponse:
+      type: object
+      required: [endpoint, fingerprint, keyType, publicKey]
+      properties:
+        endpoint:
+          type: string
+        fingerprint:
+          type: string
+        keyType:
+          type: string
+        publicKey:
+          type: string
     DestinationAssign:
       type: object
       properties:

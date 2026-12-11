@@ -20,12 +20,17 @@ import (
 // Recipient MUST come from the backup's own manifest (m.Archive.Encryption.Recipient),
 // never from the instance's current global recipient setting.
 type KitInput struct {
-	BackupUUID       string
-	Platform         platformpkg.Platform
-	ArtifactFileName string
-	SHA256           string
-	KeyID            string
-	Recipient        string
+	BackupUUID                string
+	Platform                  platformpkg.Platform
+	ArtifactFileName          string
+	SHA256                    string
+	KeyID                     string
+	Recipient                 string
+	MinRestoreMajor           int
+	MinTargetMajor            int
+	Compression               string
+	StandardConformingStrings string
+	ClientMajor               int
 }
 
 // sanitizeMeta reduces a template field to a fixed safe charset. All fields
@@ -49,6 +54,28 @@ func sanitizeMeta(s string) string {
 	}
 	if out == "" {
 		out = "unknown"
+	}
+	return out
+}
+
+func sanitizeCompression(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9',
+			r == '-', r == '_', r == '.', r == ':', r == ',', r == '=', r == '/', r == ' ', r == '(', r == ')':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('?')
+		}
+	}
+	out := strings.TrimSpace(b.String())
+	if len(out) > 80 {
+		out = out[:80]
+	}
+	if out == "" {
+		return "unknown"
 	}
 	return out
 }
@@ -310,6 +337,7 @@ if [ "$PROFILE" = "supabase" ]; then
     exit 1
   fi
 fi
+%[10]s
 
 echo "[2/4] Decrypting..."
 age --decrypt -i "$AGE_IDENTITY_FILE" -o "$DUMP_FILE" "$ENCRYPTED_FILE"
@@ -414,10 +442,16 @@ if [ "$PROFILE" = "supabase" ]; then
     echo "drop the database and start from an empty target before retrying." >&2
     exit 1
   fi
-elif ! pg_restore --dbname="$TARGET_URL" --exit-on-error --no-owner "$DUMP_FILE"; then
-  echo "ERROR: pg_restore failed. The target may be PARTIALLY written;" >&2
-  echo "drop the database and start from an empty target before retrying." >&2
-  exit 1
+else
+  if ! pg_restore --list "$DUMP_FILE" >/dev/null; then
+    echo "ERROR: could not read the archive's table of contents; target was NOT modified." >&2
+    exit 1
+  fi
+  if ! pg_restore --dbname="$TARGET_URL" --exit-on-error --no-owner "$DUMP_FILE"; then
+    echo "ERROR: pg_restore failed. The target may be PARTIALLY written;" >&2
+    echo "drop the database and start from an empty target before retrying." >&2
+    exit 1
+  fi
 fi
 
 echo "[4/4] Verifying restored object count..."
@@ -520,6 +554,73 @@ func encryptionFor(recipient string) (header string, versionCheck string) {
 	}
 }
 
+func pgToolChecksFor(in KitInput) string {
+	var b strings.Builder
+	if in.MinRestoreMajor > 0 {
+		minStr := strconv.Itoa(in.MinRestoreMajor)
+		b.WriteString(`
+PGR_RAW=$(pg_restore --version 2>/dev/null) || PGR_RAW=""
+PGR_MAJ=""
+for _tok in $PGR_RAW; do
+  case "$_tok" in
+    [0-9]*.[0-9]*|[0-9]*beta*|[0-9]*rc*) PGR_MAJ="${_tok%%[!0-9]*}"; break ;;
+  esac
+done
+case "$PGR_MAJ" in
+  ''|*[!0-9]*)
+    echo "WARNING: could not parse pg_restore version '$PGR_RAW'; proceeding, but this archive requires pg_restore >= ` + minStr + `." >&2 ;;
+  *)
+    if [ "$PGR_MAJ" -lt ` + minStr + ` ]; then
+      echo "ERROR: this backup requires pg_restore >= ` + minStr + ` (found major $PGR_MAJ from '$PGR_RAW')." >&2
+      echo "Upgrade postgresql-client to ` + minStr + ` or newer and retry." >&2
+      exit 3
+    fi ;;
+esac`)
+	}
+	return b.String()
+}
+
+func targetCompatChecksFor(in KitInput) string {
+	minTarget := in.MinTargetMajor
+	if minTarget <= 0 && in.MinRestoreMajor > 0 {
+		minTarget = in.MinRestoreMajor
+	}
+	checkSCS := strings.EqualFold(strings.TrimSpace(in.StandardConformingStrings), "off") && in.ClientMajor > 0 && in.ClientMajor < 19
+	if minTarget <= 0 && !checkSCS {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString(`
+TARGET_VER_NUM=$(psql --dbname="$TARGET_URL" -X -v ON_ERROR_STOP=1 -At -c "SELECT current_setting('server_version_num')::int") || {
+  echo "ERROR: could not read the target PostgreSQL version." >&2
+  exit 1
+}
+case "$TARGET_VER_NUM" in
+  ''|*[!0-9]*) ;;
+  *)`)
+	if minTarget > 0 {
+		minVerNum := strconv.Itoa(minTarget * 10000)
+		minStr := strconv.Itoa(minTarget)
+		b.WriteString(`
+    if [ "$TARGET_VER_NUM" -lt ` + minVerNum + ` ]; then
+      echo "ERROR: this archive requires target PostgreSQL >= ` + minStr + ` (target server_version_num=$TARGET_VER_NUM). Target was NOT modified." >&2
+      exit 3
+    fi`)
+	}
+	if checkSCS {
+		b.WriteString(`
+    if [ "$TARGET_VER_NUM" -ge 190000 ]; then
+      echo "ERROR: target PostgreSQL is >= 19 (server_version_num=$TARGET_VER_NUM), which permanently enforces standard_conforming_strings=on." >&2
+      echo "This archive was dumped by pg_dump ` + strconv.Itoa(in.ClientMajor) + ` from a source with standard_conforming_strings=off." >&2
+      echo "Re-dump the source with pg_dump >= 19 or restore into PostgreSQL <= 18 first." >&2
+      exit 3
+    fi`)
+	}
+	b.WriteString(` ;;
+esac`)
+	return b.String()
+}
+
 // GenerateRestoreScript returns a self-contained restore.sh script. The
 // manifest table count is unknown here; prefer GenerateRestoreScriptWithTables.
 func GenerateRestoreScript(in KitInput) string {
@@ -541,11 +642,31 @@ func GenerateRestoreScriptWithTables(in KitInput, expectedTables int64) string {
 		noteLines.WriteString(strconv.FormatInt(expectedTables, 10))
 		noteLines.WriteString(" (the script cross-checks the restore result).\n")
 	}
+	if in.MinRestoreMajor > 0 {
+		noteLines.WriteString("# Minimum pg_restore major: ")
+		noteLines.WriteString(strconv.Itoa(in.MinRestoreMajor))
+		noteLines.WriteString("\n")
+	}
+	minTarget := in.MinTargetMajor
+	if minTarget <= 0 {
+		minTarget = in.MinRestoreMajor
+	}
+	if minTarget > 0 {
+		noteLines.WriteString("# Minimum target PostgreSQL major: ")
+		noteLines.WriteString(strconv.Itoa(minTarget))
+		noteLines.WriteString("\n")
+	}
+	if comp := strings.TrimSpace(in.Compression); comp != "" {
+		noteLines.WriteString("# Archive compression: ")
+		noteLines.WriteString(sanitizeCompression(comp))
+		noteLines.WriteString("\n")
+	}
 	profile := "generic"
 	if in.Platform == platformpkg.Supabase {
 		profile = "supabase"
 	}
 	encHeader, versionCheck := encryptionFor(in.Recipient)
+	versionCheck += pgToolChecksFor(in)
 	return fmt.Sprintf(restoreScriptTemplate,
 		sanitizeMeta(in.BackupUUID),
 		sanitizeMeta(in.KeyID),
@@ -555,7 +676,8 @@ func GenerateRestoreScriptWithTables(in KitInput, expectedTables int64) string {
 		tablesCheckFor(expectedTables),
 		profile,
 		encHeader,
-		versionCheck)
+		versionCheck,
+		targetCompatChecksFor(in))
 }
 
 // GenerateRecoveryGuide returns platform-specific recovery guidance text.

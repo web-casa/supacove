@@ -7,6 +7,21 @@ import { Callout } from "fumadocs-ui/components/callout";
 
 This page summarizes notable SupaCove releases and upcoming changes; the full technical log lives in the repository's `CHANGELOG.md`.
 
+## v0.4.0 (2026-12-11)
+
+### Added
+- **Native SFTP & WebDAV storage destinations**: alongside S3 / R2 / B2, SupaCove now uploads encrypted backups directly to any OpenSSH SFTP server or RFC 4918 WebDAV endpoint (Nextcloud, OwnCloud, Caddy, Nginx WebDAV).
+  - **SFTP security & reliability**: supports password and SSH private key auth (with optional passphrase sealed in an `sbv2:` AES-GCM envelope); fail-closed SSH host key pinning by default with one-click `POST /api/destinations/probe/sftp` (rate-limited) plus an explicit amber-warned `insecureSkipHostKey` opt-in; modern host key algorithms only (no `ssh-rsa`/`ssh-dss`), symlink containment checks, atomic temp-file renames, managed-key delete allowlisting and `netguard` SSRF dial guards.
+  - **WebDAV security & reliability**: zero-dependency RFC 4918 client supporting base-path URLs, recursive `MKCOL`, atomic `PUT` + `MOVE` commits, pre-delete `PROPFIND Depth: 0` non-collection guards, disabled HTTP proxy bypass and strict same-origin non-downgrading redirect checks.
+  - **Unified proxy streaming downloads**: `/download-url` returns `409 presign_unsupported` for SFTP/WebDAV; the console and `/api/tasks/{id}/download` transparently stream ciphertext in O(1) memory from SFTP/WebDAV when local staging is pruned, validating remote size (`409 remote_object_mismatch` on drift).
+- **Full PostgreSQL 19 feature support**:
+  - **Embedded PG 19 restore verifier**: container image upgrades to `postgresql-19` + `postgresql-contrib-19` (with `create_main_cluster = false` and build-time assertions across all 5 server binaries and `pg_dump 19`), enabling automatic restore verification for PostgreSQL 14–19 sources.
+  - **Pre-`initdb` fast version checks, role pre-creation & checksum optimization**: checks `postgres --version` before running `initdb`, passes `--no-data-checksums` to throwaway PG 18+ clusters, and pre-creates non-system dependency roles (`NOLOGIN NOSUPERUSER`) before `pg_restore`.
+  - **`standard_conforming_strings=off` compatibility guards**: records `SHOW standard_conforming_strings` and `SHOW default_toast_compression` in manifests, prefers `pg_dump >= 19` for pre-19 `scs=off` sources, and gates pre-19 `scs=off` archives from restoring directly into PG 19+ in both the verifier and `restore.sh`.
+  - **Optional modern dump compression & optimizer statistics**: adds `SB_DUMP_COMPRESS` (empty/gzip default for compatibility; allowlisted `gzip[:1-9]`, `lz4[:0-12]`, `zstd[:1-22]`, `zstd:long`, `zstd:level=1-22[,long]`) and `SB_DUMP_STATISTICS` (`--statistics` on PG 18+); records actual compression, `includeStatistics`, `minRestoreMajor` and `minTargetMajor` in manifests and validates both `pg_restore` and target `server_version_num` + TOC in `restore.sh`.
+
+---
+
 ## v0.3.0 (2026-12-10)
 
 <DocShot

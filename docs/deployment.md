@@ -208,7 +208,7 @@ stateDiagram-v2
 | `SB_SECRET_FILE` | `<data>/secret.key` | 主密钥文件路径 |
 | `SB_VERIFY_ENABLED` | `false` | 自动恢复验证开关（见下文"恢复验证"，须显式启用） |
 | `SB_VERIFY_IDENTITY_FILE` | （空） | age 私钥文件路径（启用验证时必填，权限须为 0600） |
-| `SB_VERIFY_PGBIN` | 自动探测 | 验证用 PostgreSQL 服务端二进制目录（如 `/usr/lib/postgresql/18/bin`） |
+| `SB_VERIFY_PGBIN` | 自动探测 | 验证用 PostgreSQL 服务端二进制目录（如 `/usr/lib/postgresql/19/bin`） |
 
 ## 恢复验证（可选，默认关闭）
 
@@ -225,8 +225,8 @@ PostgreSQL 实例**，比对 manifest 声明的表数量和扩展，从而证明
 - 启用必须提供 age 私钥（`SB_VERIFY_IDENTITY_FILE`）。私钥进入实例内存 =
   该实例可以解密所有备份。请权衡：验证带来"可恢复性证明"，代价是私钥
   不再完全离线。
-- 需要宿主机安装 PostgreSQL **服务端**（镜像已内置 PG18；裸机部署需
-  `postgresql-18` 包或用 `SB_VERIFY_PGBIN` 指向现有安装）。
+- 需要宿主机安装 PostgreSQL **服务端**（镜像已内置 PG19 与 `postgresql-contrib-19`；裸机部署需
+  `postgresql-19` 包或用 `SB_VERIFY_PGBIN` 指向现有安装）。
 
 启用方式（compose 示例）：
 

@@ -16,6 +16,7 @@ package verifier
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -24,6 +25,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -153,6 +155,16 @@ type Input struct {
 	Platform string
 	// SourceMajor is the source PostgreSQL major version when known (0 = unknown).
 	SourceMajor int
+	// MinRestoreMajor is the minimum PostgreSQL major version declared by the
+	// manifest (e.g., 16 for custom compression, 18 for --statistics, 19 for PG 19).
+	MinRestoreMajor int
+	// ClientMajor is the pg_dump major version used to create the archive (0 = unknown).
+	ClientMajor int
+	// StandardConformingStrings is the source database's GUC value ("on"/"off") when recorded.
+	StandardConformingStrings string
+	// Roles lists dependency roles from the manifest; non-system roles are
+	// pre-created NOLOGIN NOSUPERUSER before pg_restore so ACL grants succeed.
+	Roles []string
 	// Timeout bounds the entire verification (wall time).
 	Timeout time.Duration
 }
@@ -190,6 +202,24 @@ func (v *Verifier) Verify(ctx context.Context, input Input) (res Result) {
 	}
 	if input.CiphertextPath == "" {
 		return fail(StatusFailed, "no ciphertext path provided")
+	}
+
+	// 0) Fast pre-initdb major-version & PG 19 compatibility check (Pi P2-3 & P0-1):
+	// avoid burning disk/CPU on decryption and initdb when the embedded binary
+	// cannot verify this archive.
+	reqMajor := max(input.SourceMajor, input.MinRestoreMajor)
+	binMajor := v.binaryMajor(ctx, minimalEnv(v.baseDir))
+	if binMajor > 0 {
+		if reqMajor > 0 && reqMajor > binMajor {
+			return fail(StatusUnsupported,
+				"embedded PG %d cannot verify archive requiring PostgreSQL >= %d", binMajor, reqMajor)
+		}
+		if binMajor >= 19 && strings.EqualFold(strings.TrimSpace(input.StandardConformingStrings), "off") &&
+			input.ClientMajor > 0 && input.ClientMajor < 19 {
+			return fail(StatusUnsupported,
+				"embedded PG %d permanently enforces standard_conforming_strings=on and cannot safely verify an archive dumped by pg_dump %d from a server with standard_conforming_strings=off; re-dump with pg_dump >= 19 or set standard_conforming_strings=on",
+				binMajor, input.ClientMajor)
+		}
 	}
 
 	// One working directory holding everything (pgdata, socket dir,
@@ -292,8 +322,13 @@ func (v *Verifier) Verify(ctx context.Context, input Input) (res Result) {
 		strings.ReplaceAll(sockDir, "'", "''"))
 	connStr := fmt.Sprintf("host=%s user=verifier dbname=postgres", pgclient.QuoteConninfo(sockDir))
 
-	// 4) initdb
-	if err := v.run(ctx, env, "initdb", "-D", dataDir, "-A", "trust", "-U", "verifier"); err != nil {
+	// 4) initdb (PG 18+ enables data checksums by default; disable on the
+	// throwaway fsync=off verification cluster to avoid wasted CPU — Pi P2-6).
+	initArgs := []string{"-D", dataDir, "-A", "trust", "-U", "verifier"}
+	if binMajor >= 18 {
+		initArgs = append(initArgs, "--no-data-checksums")
+	}
+	if err := v.run(ctx, env, "initdb", initArgs...); err != nil {
 		return fail(StatusFailed, "initdb: %v", err)
 	}
 
@@ -325,12 +360,20 @@ func (v *Verifier) Verify(ctx context.Context, input Input) (res Result) {
 	}
 	pgStarted = true
 
-	// 5b) Major-version compatibility check: an embedded PG older than the
-	// source major version cannot restore its archive cleanly ('unsupported').
-	if input.SourceMajor > 0 {
-		if embMajor := v.embeddedMajor(ctx, env, sockDir); embMajor > 0 && input.SourceMajor > embMajor {
-			return fail(StatusUnsupported,
-				"embedded PG %d cannot verify archive from newer PostgreSQL %d", embMajor, input.SourceMajor)
+	// 5b) Major-version & PG 19 compatibility check fallback (when postgres
+	// --version was unavailable, e.g. stubbed test binaries).
+	if reqMajor > 0 || strings.EqualFold(strings.TrimSpace(input.StandardConformingStrings), "off") {
+		if embMajor := v.embeddedMajor(ctx, env, sockDir); embMajor > 0 {
+			if reqMajor > 0 && reqMajor > embMajor {
+				return fail(StatusUnsupported,
+					"embedded PG %d cannot verify archive requiring PostgreSQL >= %d", embMajor, reqMajor)
+			}
+			if embMajor >= 19 && strings.EqualFold(strings.TrimSpace(input.StandardConformingStrings), "off") &&
+				input.ClientMajor > 0 && input.ClientMajor < 19 {
+				return fail(StatusUnsupported,
+					"embedded PG %d permanently enforces standard_conforming_strings=on and cannot safely verify an archive dumped by pg_dump %d from a server with standard_conforming_strings=off; re-dump with pg_dump >= 19 or set standard_conforming_strings=on",
+					embMajor, input.ClientMajor)
+			}
 		}
 	}
 
@@ -348,10 +391,22 @@ func (v *Verifier) Verify(ctx context.Context, input Input) (res Result) {
 		}
 	}
 
+	// 6b) Pre-create non-system dependency roles (NOLOGIN NOSUPERUSER) so
+	// ACL grants on objects succeed cleanly inside the throwaway cluster (Pi P1-2).
+	if len(input.Roles) > 0 {
+		if err := v.precreateRoles(ctx, env, sockDir, input.Roles); err != nil {
+			return fail(StatusFailed, "pre-create roles: %v", err)
+		}
+	}
+
 	// 7) pg_restore --exit-on-error (with Supabase profile TOC filtering when applicable).
 	restoreArgs := []string{"--dbname=" + connStr, "--exit-on-error", "--no-owner"}
 	if input.Platform == "supabase" {
-		if tocPath, terr := v.filteredSupabaseTOC(ctx, env, workDir, plainPath); terr == nil && tocPath != "" {
+		tocPath, terr := v.filteredSupabaseTOC(ctx, env, workDir, plainPath)
+		if terr != nil {
+			return fail(StatusFailed, "supabase TOC filter: %v", terr)
+		}
+		if tocPath != "" {
 			restoreArgs = append(restoreArgs, "--use-list="+tocPath)
 		}
 	}
@@ -411,6 +466,9 @@ func verifiedDetail(input Input, tables int64, serverVersion string) string {
 	} else {
 		scope += fmt.Sprintf("; %d user tables restored", tables)
 		scope += "; table-count cross-check unavailable (manifest carries no tableCount — legacy manifest)"
+	}
+	if len(input.Roles) > 0 {
+		scope += "; manifest dependency roles pre-created as NOLOGIN NOSUPERUSER"
 	}
 	return fmt.Sprintf("restored into embedded PostgreSQL (%s): %s", ProfileName(serverVersion), scope)
 }
@@ -574,6 +632,71 @@ func (v *Verifier) prunePreservedDiagnostics(keep int, excludeDir string) {
 	for _, d := range dirs[keep:] {
 		_ = os.RemoveAll(d.path)
 	}
+}
+
+var postgresVersionRe = regexp.MustCompile(`postgres \(PostgreSQL\) (\d+)`)
+
+// binaryMajor probes `postgres --version` before initdb to detect the embedded
+// server major version without paying cluster initialization cost. Returns 0
+// when unrecognized (e.g. test stubs).
+func (v *Verifier) binaryMajor(ctx context.Context, env []string) int {
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	out, err := v.runOutput(probeCtx, env, "postgres", "--version")
+	if err != nil {
+		return 0
+	}
+	m := postgresVersionRe.FindStringSubmatch(out)
+	if m == nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(m[1])
+	return n
+}
+
+// precreateRoles creates non-system dependency roles as NOLOGIN NOSUPERUSER in
+// the throwaway cluster so ACL GRANT statements in the dump do not fail.
+func (v *Verifier) precreateRoles(ctx context.Context, env []string, sockDir string, roles []string) error {
+	var stmts []string
+	seen := make(map[string]struct{}, len(roles))
+	for _, raw := range roles {
+		role := strings.TrimSpace(raw)
+		if role == "" || len(role) > 128 {
+			continue
+		}
+		if strings.EqualFold(role, "postgres") || strings.EqualFold(role, "verifier") ||
+			strings.EqualFold(role, "PUBLIC") || strings.HasPrefix(strings.ToLower(role), "pg_") {
+			continue
+		}
+		if strings.ContainsAny(role, "\x00\r\n") {
+			continue
+		}
+		if _, dup := seen[role]; dup {
+			continue
+		}
+		seen[role] = struct{}{}
+		lit := "'" + strings.ReplaceAll(role, "'", "''") + "'"
+		stmts = append(stmts, fmt.Sprintf(
+			"IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = %s) THEN EXECUTE format('CREATE ROLE %%I NOLOGIN NOSUPERUSER', %s); END IF;",
+			lit, lit))
+	}
+	if len(stmts) == 0 {
+		return nil
+	}
+	// Use a random dollar-quote delimiter that cannot appear inside any role
+	// name (a valid quoted role name could contain "$$").
+	var rnd [8]byte
+	_, _ = rand.Read(rnd[:])
+	tag := "$sb_roles_" + hex.EncodeToString(rnd[:]) + "$"
+	body := strings.Join(stmts, " ")
+	for strings.Contains(body, tag) {
+		_, _ = rand.Read(rnd[:])
+		tag = "$sb_roles_" + hex.EncodeToString(rnd[:]) + "$"
+	}
+	sqlText := "DO " + tag + " BEGIN " + body + " END " + tag + ";"
+	return v.run(ctx, env, "psql",
+		"-h", sockDir, "-U", "verifier", "-d", "postgres", "-X", "-v", "ON_ERROR_STOP=1", "-q",
+		"-c", sqlText)
 }
 
 func (v *Verifier) embeddedMajor(ctx context.Context, env []string, sockDir string) int {

@@ -441,14 +441,18 @@ func (r *Runner) runVerification(lifeCtx context.Context, req verifyRequest) {
 	}
 
 	res := r.verifier.Verify(vCtx, verifier.Input{
-		CiphertextPath:     ciphertextPath,
-		SHA256Hex:          sha,
-		Identity:           r.verifyIdentity,
-		ExpectedTables:     expectedTables,
-		ExpectedExtensions: expectedExts,
-		Platform:           jobPlatform,
-		SourceMajor:        sourceMajor,
-		Timeout:            r.verifyTimeout,
+		CiphertextPath:            ciphertextPath,
+		SHA256Hex:                 sha,
+		Identity:                  r.verifyIdentity,
+		ExpectedTables:            expectedTables,
+		ExpectedExtensions:        expectedExts,
+		Platform:                  jobPlatform,
+		SourceMajor:               sourceMajor,
+		MinRestoreMajor:           m.Backup.MinRestoreMajor,
+		ClientMajor:               m.Backup.ToolVersions.ClientMajor,
+		StandardConformingStrings: m.Dependencies.StandardConformingStrings,
+		Roles:                     m.Dependencies.Roles,
+		Timeout:                   r.verifyTimeout,
 	})
 	// A run cut short by INSTANCE SHUTDOWN (not by its own timeout) is
 	// inconclusive: record it back to 'pending' so the next startup re-queues

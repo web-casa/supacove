@@ -123,20 +123,43 @@ func destinationMsg(ctx context.Context, err error, secrets []string) string {
 	if zh, ok := destinationFixed[msg]; ok {
 		return i18n.T(ctx, msg, zh)
 	}
+	switch {
+	case strings.Contains(msg, "link-local destination"):
+		return i18n.T(ctx, msg, "不允许访问链路本地地址（SSRF 防护拦截）")
+	case strings.Contains(msg, "cloud metadata host"):
+		return i18n.T(ctx, msg, "不允许访问云元数据主机（SSRF 防护拦截）")
+	case strings.HasPrefix(msg, "SFTP remote path:"):
+		return i18n.T(ctx, msg, "SFTP 远端目录格式无效（不能包含控制字符、“..”或非法路径段）")
+	case strings.HasPrefix(msg, "WebDAV remote directory:"):
+		return i18n.T(ctx, msg, "WebDAV 远端目录格式无效（不能包含控制字符、“..”或非法路径段）")
+	}
 	return redact.Secrets(secrets, msg)
 }
 
 //nolint:gosec // G101: the map NAMES config keys in validation messages; no credentials live here
 var destinationFixed = map[string]string{
-	"name must be 1-100 characters":      "name 长度需为 1–100 个字符",
-	"platform must be one of s3, r2, b2": "platform 必须是 s3、r2、b2 之一",
-	"bucket name is not a valid S3 bucket name (3-63 chars, lowercase letters/digits/dot/dash)": "桶名不是有效的 S3 桶名（3–63 个字符，小写字母/数字/点/横线）",
-	"endpoint is required for r2/b2 (https://host[:port])":                                      "r2/b2 需要填写 endpoint（https://host[:port]）",
-	"endpoint must be http(s)://host[:port] when set":                                           "endpoint 一经设置必须是 http(s)://host[:port]",
-	"region is required for b2 (see the B2 S3 endpoint's region)":                               "b2 需要填写 region（见 B2 S3 端点的 region）",
-	"access key and secret key are required":                                                    "access key 和 secret key 为必填项",
-	"prefix must not contain NUL or '..'":                                                       "prefix 不能包含 NUL 或“..”",
-	"prefix may contain letters, digits, slash, dot, underscore, dash only":                     "prefix 只能包含字母、数字、斜杠、点、下划线、横线",
+	"name must be 1-100 characters":                                                                  "name 长度需为 1–100 个字符",
+	"platform must be one of s3, r2, b2, sftp, webdav":                                               "platform 必须是 s3、r2、b2、sftp、webdav 之一",
+	"bucket name is not a valid S3 bucket name (3-63 chars, lowercase letters/digits/dot/dash)":      "桶名不是有效的 S3 桶名（3–63 个字符，小写字母/数字/点/横线）",
+	"endpoint is required for r2/b2 (https://host[:port])":                                           "r2/b2 需要填写 endpoint（https://host[:port]）",
+	"endpoint must be http(s)://host[:port] when set":                                                "endpoint 一经设置必须是 http(s)://host[:port]",
+	"region is required for b2 (see the B2 S3 endpoint's region)":                                    "b2 需要填写 region（见 B2 S3 端点的 region）",
+	"access key and secret key are required":                                                         "access key 和 secret key 为必填项",
+	"prefix must not contain NUL, control characters, or '..'":                                       "prefix 不能包含 NUL、控制字符或“..”",
+	"prefix may contain letters, digits, slash, dot, underscore, dash only":                          "prefix 只能包含字母、数字、斜杠、点、下划线、横线",
+	"SFTP endpoint is required (host[:port])":                                                        "请填写 SFTP 主机地址（host[:port]）",
+	"SFTP username is required":                                                                      "请填写 SFTP 用户名",
+	"SFTP password is required":                                                                      "请填写 SFTP 密码",
+	"SFTP private key is required":                                                                   "请填写 SFTP 私钥（OpenSSH PEM）",
+	"SFTP authMode must be password or private_key":                                                  "SFTP 认证方式必须是 password 或 private_key",
+	"SSH host key fingerprint is required (use SFTP probe or explicitly enable insecureSkipHostKey)": "请填写 SSH 主机指纹（可点击探测获取），或显式勾选跳过主机指纹校验",
+	"SSH host key SHA256 fingerprint is malformed":                                                   "SSH 主机 SHA256 指纹格式无效",
+	"SSH host key must be a SHA256:... fingerprint or OpenSSH public key line":                       "SSH 主机密钥必须是 SHA256:... 指纹或标准 OpenSSH 公钥行",
+	"WebDAV endpoint URL is required (https://host[:port][/path])":                                   "请填写 WebDAV 端点地址（https://host[:port][/path]）",
+	"WebDAV username and password are required":                                                      "请填写 WebDAV 用户名和密码",
+	"WebDAV authMode must be basic":                                                                  "WebDAV 认证方式必须是 basic",
+	"link-local and cloud metadata addresses are not allowed":                                        "不允许链路本地地址与云元数据地址",
+	"metadata endpoints are not allowed":                                                             "不允许云元数据端点",
 }
 
 // webhookCreateMsg localizes the fixed validation texts of

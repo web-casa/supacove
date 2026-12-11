@@ -20,6 +20,7 @@ import (
 	"net/netip"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/web-casa/supacove/backend/internal/agekey"
@@ -81,6 +82,8 @@ type Server struct {
 	runner        *jobs.Runner // backup kernel (Phase 2); may be nil in pure-API tests
 	stagingDir    string
 	webhookClient *http.Client // shared SSRF-bounded client for synchronous webhook tests
+	probeMu       sync.Mutex
+	probeHits     []time.Time
 }
 
 // recipientFor reads the configured age recipient from settings (protocol B).
@@ -321,7 +324,7 @@ func (s *Server) secureHeaders(next http.Handler) http.Handler {
 // listings.
 func (s *Server) longDeadlineForSlowPaths(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if isSlowOrStreamingPath(req.URL.Path) {
+		if isSlowOrStreamingPath(req.Method, req.URL.Path) {
 			rc := http.NewResponseController(w)
 			_ = rc.SetWriteDeadline(time.Time{})
 		}
@@ -329,9 +332,12 @@ func (s *Server) longDeadlineForSlowPaths(next http.Handler) http.Handler {
 	})
 }
 
-func isSlowOrStreamingPath(p string) bool {
+func isSlowOrStreamingPath(method, p string) bool {
 	if strings.HasPrefix(p, "/api/tasks/") &&
 		(strings.HasSuffix(p, "/download") || strings.HasSuffix(p, "/recovery-kit")) {
+		return true
+	}
+	if method == http.MethodPost && (p == "/api/destinations" || p == "/api/destinations/probe/sftp") {
 		return true
 	}
 	if strings.HasPrefix(p, "/api/destinations/") &&
@@ -342,6 +348,30 @@ func isSlowOrStreamingPath(p string) bool {
 		return true
 	}
 	return false
+}
+
+// allowSFTPProbe enforces a sliding window of 20 probes per 5 minutes.
+func (s *Server) allowSFTPProbe() bool {
+	const (
+		limit  = 20
+		window = 5 * time.Minute
+	)
+	now := time.Now()
+	cutoff := now.Add(-window)
+	s.probeMu.Lock()
+	defer s.probeMu.Unlock()
+	kept := s.probeHits[:0]
+	for _, t := range s.probeHits {
+		if t.After(cutoff) {
+			kept = append(kept, t)
+		}
+	}
+	if len(kept) >= limit {
+		s.probeHits = kept
+		return false
+	}
+	s.probeHits = append(kept, now)
+	return true
 }
 
 // anonymousAPI lists the (method, path) pairs reachable without a session.

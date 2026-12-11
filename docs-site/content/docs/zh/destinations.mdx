@@ -1,15 +1,15 @@
 ---
 title: 存储目的地
-description: 把加密备份上传到你自己的 S3、Cloudflare R2 或 Backblaze B2 存储桶，可在控制台或通过 API 配置
+description: 把加密备份上传到你自己的 S3、Cloudflare R2、Backblaze B2、SFTP 或 WebDAV 存储，可在控制台或通过 API 配置
 ---
 
 import { Callout } from "fumadocs-ui/components/callout";
 
-目的地是你自己的一个存储桶，SupaCove 会把每份加密备份上传到那里。没有配置目的地时，备份只保存在实例的本地磁盘上。
+目的地是你自己的远端存储（S3 / Cloudflare R2 / Backblaze B2 / SFTP / WebDAV），SupaCove 会把每份加密备份上传到那里。没有配置目的地时，备份只保存在实例的本地磁盘上。
 
 目的地绑定到数据库之后，手动备份和定时备份都会自动使用它。目的地可以在控制台里配置，也可以通过 HTTP API 配置；没有命令行或环境变量的方式。
 
-已在真实多机环境中通过 **PGSTY Silo**、**RustFS** 与 **MinIO** 完成 S3 兼容存储的端到端备份、多段分片上传（含 GB 级密文）、读回 SHA-256 校验与预签名 URL 离线恢复测试。Cloudflare R2 和 Backblaze B2 走同一套 S3 协议代码路径，生产使用前建议先通过“测试并添加”验证读写删权限。
+已在真实多机与容器环境中完成 **PGSTY Silo**、**RustFS**、**MinIO**（S3 兼容）、**SFTP（OpenSSH / 密码与私钥认证）**与 **WebDAV（RFC 4918）**的端到端备份、读回 SHA-256 校验与离线恢复测试。Cloudflare R2 和 Backblaze B2 走同一套 S3 协议代码路径，生产使用前建议先通过“测试并添加”验证读写删权限。
 
 ## 在控制台里配置
 
@@ -17,18 +17,18 @@ import { Callout } from "fumadocs-ui/components/callout";
 
 <DocShot
   src="/screenshots/zh/storage-destinations.png"
-  alt="SupaCove 存储目的地与数据库绑定页面"
+  alt="SupaCove 存储目的地（S3 / SFTP / WebDAV）与数据库绑定页面"
   url="https://backup.example.com/#storage"
-  caption="存储管理：PGSTY Silo / S3 目的地诊断、保留策略与各数据库上传位置绑定"
+  caption="存储管理：同屏管理 PGSTY Silo（S3）、SFTP 与 WebDAV 目的地诊断、保留策略及各数据库上传位置绑定"
 />
 
 1. **添加目的地。** 填写平台、存储桶和凭据（[字段](#字段)与 API 相同），点击“测试并添加”。保存之前会先测试存储桶；失败时显示存储服务商的错误信息，不会保存任何内容。
 
 <DocShot
   src="/screenshots/zh/destination-form.png"
-  alt="SupaCove 添加存储目的地表单（S3 / R2 / B2 与保留份数/天数）"
+  alt="SupaCove 添加存储目的地表单（S3 / R2 / B2 / SFTP / WebDAV 与 SFTP 指纹探测）"
   url="https://backup.example.com/#storage"
-  caption="添加目的地表单：支持 S3 兼容（含 PGSTY Silo / RustFS）、Cloudflare R2 与 Backblaze B2，保存前强制执行写入/读回/删除测试"
+  caption="添加目的地表单：支持 S3 / R2 / B2 / SFTP / WebDAV 五类平台，SFTP 支持一键探测并固定 SSH 主机指纹（默认 fail-closed），保存前均强制执行写入/读回/删除探测"
 />
 
 2. **各数据库的上传位置。** 在第二个面板里为每个数据库选择目的地。选“无”表示备份只留在本实例。更改从下一次备份起生效；该数据库有备份正在运行时会被拒绝。
@@ -93,17 +93,70 @@ curl -s -b cookies.txt -H "X-CSRF-Token: $CSRF" -H 'Content-Type: application/js
 
 因此凭据也需要删除权限，保留策略清理本来也需要它。
 
+### SFTP 与 WebDAV 创建示例
+
+**1. 探测 SFTP 主机指纹（可选但推荐）**
+
+```bash
+curl -s -b cookies.txt -H "X-CSRF-Token: $CSRF" -H 'Content-Type: application/json' \
+  -d '{"endpoint":"nas.example.com:22"}' \
+  "$BASE/destinations/probe/sftp"
+```
+
+返回 `fingerprint`（如 `SHA256:...`）、`keyType` 与 `publicKey`。核对无误后填入 `hostKey` 创建 SFTP 目的地（支持 `authMode: "password"` 或 `authMode: "private_key"` + 可选 `passphrase`）：
+
+```bash
+curl -s -b cookies.txt -H "X-CSRF-Token: $CSRF" -H 'Content-Type: application/json' \
+  -d '{
+    "name": "nas-sftp",
+    "platform": "sftp",
+    "endpoint": "nas.example.com:22",
+    "bucket": "/backups",
+    "prefix": "prod",
+    "accessKey": "backup-user",
+    "secretKey": "-----BEGIN OPENSSH PRIVATE KEY-----\n...\n-----END OPENSSH PRIVATE KEY-----",
+    "authMode": "private_key",
+    "passphrase": "<可选私钥口令>",
+    "hostKey": "SHA256:<探测得到的指纹>",
+    "insecureSkipHostKey": false,
+    "keepRemote": 10
+  }' \
+  "$BASE/destinations"
+```
+
+**2. 创建 WebDAV 目的地（Nextcloud / OwnCloud / Caddy / Nginx WebDAV）**
+
+```bash
+curl -s -b cookies.txt -H "X-CSRF-Token: $CSRF" -H 'Content-Type: application/json' \
+  -d '{
+    "name": "nextcloud-dav",
+    "platform": "webdav",
+    "endpoint": "https://dav.example.com/remote.php/dav/files/backup",
+    "bucket": "/supacove",
+    "prefix": "prod",
+    "accessKey": "backup-user",
+    "secretKey": "<app password>",
+    "authMode": "basic",
+    "keepRemote": 10
+  }' \
+  "$BASE/destinations"
+```
+
 ### 字段
 
 | 字段 | 必填 | 说明 |
 |---|---|---|
 | `name` | 是 | 去掉首尾空格后 1–100 个 UTF-8 字节（一个汉字占三个），不能重名 |
-| `platform` | 否 | `s3`（默认）、`r2` 或 `b2` |
-| `endpoint` | `r2`、`b2` 必填 | `http(s)://host[:port]`，不带路径。`s3` 可不填；对接 S3 兼容服务时填写 |
-| `region` | `b2` 必填 | `s3` 默认 `us-east-1`，`r2` 默认 `auto` |
-| `bucket` | 是 | 合法的 S3 桶名：3–63 个字符，小写字母、数字、点和短横线 |
-| `prefix` | 否 | 字母、数字、`/`、`.`、`_`、`-`；不允许出现 `..`。首尾的斜杠会被去掉，再在末尾补一个。留空表示桶的根目录 |
-| `accessKey`、`secretKey` | 是 | 需要能在该前缀下写入、读取、列出和删除对象 |
+| `platform` | 否 | `s3`（默认）、`r2`、`b2`、`sftp` 或 `webdav` |
+| `endpoint` | `r2`/`b2`/`sftp`/`webdav` 必填 | S3/R2/B2 为 `http(s)://host[:port]`（不带路径）；SFTP 为 `host[:port]`（默认端口 22）；WebDAV 为 `http(s)://host[:port][/base-path]`（可带路径，禁止查询串与内联凭据） |
+| `region` | `b2` 必填 | `s3` 默认 `us-east-1`，`r2` 默认 `auto`；`sftp`/`webdav` 忽略 |
+| `bucket` | 是 | S3 家族为 3–63 位桶名；SFTP 为绝对基础目录（如 `/backups`）；WebDAV 为基础目录（如 `/supacove`） |
+| `prefix` | 否 | 字母、数字、`/`、`.`、`_`、`-`；不允许出现 `..`。留空表示根目录 |
+| `accessKey`、`secretKey` | 是 | S3 家族为 Access Key / Secret Key；SFTP 与 WebDAV 为用户名 / 密码（或 SFTP PEM 私钥） |
+| `authMode` | SFTP 必填 | SFTP 支持 `password` 或 `private_key`；WebDAV 固定 `basic` |
+| `hostKey` | SFTP 默认必填 | 固定的 SSH 主机指纹（`SHA256:...`）或 OpenSSH 公钥行；可调用 `POST /destinations/probe/sftp` 获取 |
+| `passphrase` | 否 | 仅 SFTP `private_key` 且私钥带口令时填写，与 `secretKey` 一同以 `sbv2:` AES-GCM 信封加密落盘 |
+| `insecureSkipHostKey` | 否 | 默认 `false`（fail-closed）；显式设为 `true` 时跳过 SFTP 主机指纹校验（存在 MITM 风险，仅建议内网受控环境使用） |
 | `keepRemote` | 否 | 每个数据库保留的份数，默认 10，最小 1 |
 | `keepDays` | 否 | 按天数保留的上限；`0`（默认）表示不启用 |
 | `verifyReadback` | 否 | 默认 `true`。会保存并原样返回，见下方说明 |
@@ -146,11 +199,17 @@ curl -s -b cookies.txt -H "X-CSRF-Token: $CSRF" -X POST "$BASE/destinations/1/re
 
 ## 下载远端备份
 
+- **S3 / R2 / B2**：支持短期预签名地址（15 分钟有效）：
+
 ```bash
 curl -s -b cookies.txt "$BASE/tasks/7/download-url"
 ```
 
-响应里是密文的预签名地址，有效期 15 分钟。这个地址指向目的地自己的 endpoint，所以下载的机器必须能访问到它。
+- **SFTP / WebDAV**：不支持预签名 URL（调用 `/download-url` 会返回 `409 presign_unsupported`）。请直接通过统一流式下载端点拉取，当本地暂存已清理时服务端会自动以 O(1) 内存从 SFTP/WebDAV 代理流式传输并校验大小：
+
+```bash
+curl -s -b cookies.txt -o backup-job7.dump.age "$BASE/tasks/7/download"
+```
 
 ## 修改目的地
 
@@ -185,4 +244,7 @@ curl -s -b cookies.txt -H "X-CSRF-Token: $CSRF" -X DELETE "$BASE/destinations/1"
 | 409 | `in_use` | 仍有数据库绑定该目的地，拒绝删除 |
 | 409 | `upload_in_flight` | 有上传在进行，拒绝删除 |
 | 409 | `destination_removed` | 对目的地已被删除的备份请求 `download-url` |
+| 409 | `presign_unsupported` | 对 SFTP / WebDAV 备份请求 `download-url`（请改用 `/tasks/{id}/download` 代理流式下载） |
+| 409 | `remote_object_mismatch` | 代理下载时远端文件大小与记录的密文大小不一致 |
+| 429 | `rate_limited` | 触发 `POST /destinations/probe/sftp` 限流（20 次 / 5 分钟） |
 | 404 | `not_found` | 目的地 id 不存在 |

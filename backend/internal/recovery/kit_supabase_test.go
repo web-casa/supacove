@@ -247,7 +247,7 @@ func TestGenericKitUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(argv, "--list") || strings.Contains(argv, "--use-list") || strings.Contains(argv, "rolsuper") {
+	if strings.Contains(argv, "--use-list") || strings.Contains(argv, "rolsuper") || strings.Contains(argv, "pg_available_extensions") {
 		t.Fatalf("generic kit ran Supabase-only steps: %s", argv)
 	}
 }

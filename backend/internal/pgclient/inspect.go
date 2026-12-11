@@ -61,6 +61,14 @@ type Dependencies struct {
 	// metrics (dev-plan §0; measured口径: reported by the server, NOT
 	// derived from the archive). 0 = unknown.
 	SourceDBBytes int64 `json:"sourceDBBytes"`
+	// StandardConformingStrings records `SHOW standard_conforming_strings`
+	// ("on" / "off") at dump time. PostgreSQL 19 permanently forces this GUC
+	// to "on", so pre-19 dumps with "off" require pg_dump >= 19 or a target
+	// compatibility check.
+	StandardConformingStrings string `json:"standardConformingStrings,omitempty"`
+	// DefaultToastCompression records `SHOW default_toast_compression`
+	// (e.g. "pglz" / "lz4") at dump time when supported by the server.
+	DefaultToastCompression string `json:"defaultToastCompression,omitempty"`
 }
 
 // CollectDependencies gathers the restore-relevant facts recorded in the
@@ -120,6 +128,11 @@ func CollectDependencies(ctx context.Context, c *ConnInfo) (*Dependencies, error
 	// here must not fail the backup; 0 = unknown).
 	_ = conn.QueryRow(ctx, `SELECT pg_database_size(current_database())`).
 		Scan(&d.SourceDBBytes)
+	// PG 19 compatibility & compression metadata (best effort, read-only).
+	_ = conn.QueryRow(ctx, `SHOW standard_conforming_strings`).
+		Scan(&d.StandardConformingStrings)
+	_ = conn.QueryRow(ctx, `SHOW default_toast_compression`).
+		Scan(&d.DefaultToastCompression)
 
 	// Shared dependency roles: relation owners, routine owners, schema owners,
 	// ACL grantees and default-ACL privileges.

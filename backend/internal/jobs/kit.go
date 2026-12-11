@@ -77,12 +77,17 @@ func (r *Runner) BackfillRecoveryKits(ctx context.Context) {
 		}
 		kitPath := j.manifest + ".restore.sh"
 		script := recovery.GenerateRestoreScriptWithTables(recovery.KitInput{
-			BackupUUID:       m.BackupID,
-			Platform:         platform,
-			ArtifactFileName: m.Archive.FileName,
-			SHA256:           m.Archive.SHA256,
-			KeyID:            m.Archive.Encryption.KeyID,
-			Recipient:        m.Archive.Encryption.Recipient,
+			BackupUUID:                m.BackupID,
+			Platform:                  platform,
+			ArtifactFileName:          m.Archive.FileName,
+			SHA256:                    m.Archive.SHA256,
+			KeyID:                     m.Archive.Encryption.KeyID,
+			Recipient:                 m.Archive.Encryption.Recipient,
+			MinRestoreMajor:           m.Backup.MinRestoreMajor,
+			MinTargetMajor:            m.Backup.MinTargetMajor,
+			Compression:               m.Backup.Compression,
+			StandardConformingStrings: m.Dependencies.StandardConformingStrings,
+			ClientMajor:               m.Backup.ToolVersions.ClientMajor,
 		}, expectedTables)
 		if werr := durableWriteFile(kitPath, []byte(script)); werr != nil {
 			r.log.Error("kit backfill write failed", "job", j.id, "err", werr)

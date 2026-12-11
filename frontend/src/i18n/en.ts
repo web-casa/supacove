@@ -413,12 +413,12 @@ const raw = {
   "nav.storage": "Storage",
   "dest.title": "Storage destinations",
   "dest.desc":
-    "Your own S3, Cloudflare R2 or Backblaze B2 buckets. A database with a destination uploads every encrypted backup there; without one, backups stay on this instance.",
+    "Your own S3, Cloudflare R2, Backblaze B2, SFTP or WebDAV destinations. A database with a destination uploads every encrypted backup there; without one, backups stay on this instance.",
   "dest.aria": "Storage destinations",
   "dest.unavailable": "Destinations unavailable: {msg}",
   "dest.add": "Add destination",
   "dest.addSubmit": "Test and add",
-  "dest.testing": "Testing the bucket…",
+  "dest.testing": "Testing destination…",
   "dest.empty.title": "No storage destination yet",
   "dest.empty.cta": "Add your first destination",
   "dest.empty.body":
@@ -442,12 +442,17 @@ const raw = {
   "dest.toast.removed": "Removed destination “{name}”.",
   "dest.addForm.aria": "Add storage destination",
   "dest.addForm.desc":
-    "The bucket must already exist. Before saving, a test object is written, read back and deleted; nothing is saved if that fails. A destination cannot be edited later: add a new one and switch the databases over.",
+    "The bucket or remote base directory must already exist (SFTP/WebDAV will create subdirectories as needed). Before saving, a test object is written, read back and deleted; nothing is saved if that fails. A destination cannot be edited later: add a new one and switch the databases over.",
   "dest.field.name": "Name",
   "dest.field.platform": "Platform",
   "dest.platform.s3": "Amazon S3 / S3-compatible",
   "dest.platform.r2": "Cloudflare R2",
   "dest.platform.b2": "Backblaze B2",
+  "dest.platform.sftp": "SFTP (SSH)",
+  "dest.platform.webdav": "WebDAV",
+  "dest.field.authMode": "Authentication",
+  "dest.authMode.password": "Password",
+  "dest.authMode.privateKey": "SSH private key",
   "dest.field.region": "Region",
   "dest.hint.region.s3": "Empty means us-east-1.",
   "dest.hint.region.r2": "Empty means auto.",
@@ -456,13 +461,40 @@ const raw = {
   "dest.hint.endpoint": "Required: https://host[:port], no path.",
   "dest.hint.endpointS3":
     "Leave empty for Amazon S3. Set it for an S3-compatible service.",
+  "dest.field.sftpEndpoint": "SFTP host",
+  "dest.hint.sftpEndpoint": "Required: host[:port] or sftp://host[:port] (default port 22).",
+  "dest.field.webdavEndpoint": "WebDAV URL",
+  "dest.hint.webdavEndpoint":
+    "Required: http(s)://host[:port][/base-path] (HTTPS recommended; path allowed).",
   "dest.field.bucket": "Bucket",
   "dest.hint.bucket": "Must already exist.",
+  "dest.field.remoteDir": "Remote directory",
+  "dest.hint.remoteDirSftp": "Absolute path on the SFTP server, e.g. /backups.",
+  "dest.hint.remoteDirWebdav": "Base directory under the WebDAV URL, e.g. /supacove.",
   "dest.field.prefix": "Prefix (optional)",
   "dest.hint.prefix":
-    "A folder inside the bucket. Empty means the bucket root.",
+    "A folder inside the destination. Empty means the root.",
   "dest.field.accessKey": "Access key ID",
   "dest.field.secretKey": "Secret access key",
+  "dest.field.username": "Username",
+  "dest.field.password": "Password",
+  "dest.field.privateKey": "SSH private key (PEM)",
+  "dest.hint.privateKey":
+    "OpenSSH, RSA, ECDSA or Ed25519 private key. Stored encrypted and never shown again.",
+  "dest.field.passphrase": "Key passphrase (optional)",
+  "dest.hint.passphrase":
+    "Only if the private key is encrypted. Stored encrypted with the key.",
+  "dest.field.hostKey": "SSH host key",
+  "dest.hint.hostKey":
+    "Pinned SHA256:... fingerprint or OpenSSH public key line. Click Probe to fetch from the server.",
+  "dest.probeHostKey": "Probe host key",
+  "dest.probingHostKey": "Probing…",
+  "dest.probeOk": "Fetched {type} host key ({fp}). Verify it matches your server before saving.",
+  "dest.skipHostKeyLabel":
+    "Skip SSH host key verification (not recommended — vulnerable to MITM)",
+  "dest.skipHostKeyWarn":
+    "Host key pinning is disabled for this destination. Connections will trust any SSH server at this address.",
+  "dest.badge.unverifiedHostKey": "unverified host key",
   "dest.hint.secretKey": "Stored encrypted and never shown again.",
   "dest.field.keepRemote": "Copies to keep",
   "dest.hint.keepRemote": "Per database, at least 1.",
@@ -471,13 +503,22 @@ const raw = {
   "dest.error.name": "Name this destination.",
   "dest.error.endpointRequired": "This platform needs an endpoint.",
   "dest.error.endpoint": "Must be http(s)://host[:port] without a path.",
+  "dest.error.sftpEndpoint": "Enter host[:port] without a scheme or path.",
+  "dest.error.webdavEndpoint": "Must be a valid http(s):// URL without query or credentials.",
   "dest.error.region": "Backblaze B2 needs the region of its S3 endpoint.",
   "dest.error.bucket":
     "3–63 characters: lowercase letters, digits, dots and dashes.",
+  "dest.error.remoteDir":
+    "Enter a valid directory path (SFTP must start with /, no “..”).",
   "dest.error.prefix":
     "Letters, digits, slash, dot, underscore and dash only; no “..”.",
   "dest.error.accessKey": "Enter the access key ID.",
   "dest.error.secretKey": "Enter the secret access key.",
+  "dest.error.username": "Enter the username.",
+  "dest.error.password": "Enter the password.",
+  "dest.error.privateKey": "Paste an SSH private key in PEM / OpenSSH format.",
+  "dest.error.hostKey":
+    "Enter or probe the SSH host key, or explicitly enable skip verification.",
   "dest.error.keepRemote": "A whole number, 1 or more.",
   "dest.error.keepDays": "A whole number, 0 or more.",
   "target.title": "Where each database uploads",

@@ -32,8 +32,12 @@ const { chromium } = require(join(ROOT, "frontend", "node_modules", "playwright"
 
 const PG_CONTAINER = "sc-docs-shot-pg";
 const SILO_CONTAINER = "sc-docs-shot-silo";
+const SFTP_CONTAINER = "sc-docs-shot-sftp";
+const DAV_CONTAINER = "sc-docs-shot-dav";
 const PG_PORT = 15432;
 const SILO_PORT = 19000;
+const SFTP_PORT = 12222;
+const DAV_PORT = 18088;
 const APP_PORT = 18080;
 const BASE_URL = `http://127.0.0.1:${APP_PORT}`;
 
@@ -89,11 +93,21 @@ function pickS3Image() {
   return candidates[0];
 }
 
-function startContainers() {
+function startContainers(workDir) {
   const s3Image = pickS3Image();
-  console.log(`[1/6] Starting ephemeral PostgreSQL 18 & S3 (${s3Image}) containers...`);
+  console.log(`[1/6] Starting ephemeral PostgreSQL 17, S3 (${s3Image}), SFTP & WebDAV containers...`);
   tryDockerRm(PG_CONTAINER);
   tryDockerRm(SILO_CONTAINER);
+  tryDockerRm(SFTP_CONTAINER);
+  tryDockerRm(DAV_CONTAINER);
+
+  const sftpDir = join(workDir, "sftpdata");
+  const davDir = join(workDir, "davdata");
+  mkdirSync(join(sftpDir, "backups"), { recursive: true, mode: 0o777 });
+  mkdirSync(davDir, { recursive: true, mode: 0o777 });
+  chmodSync(sftpDir, 0o777);
+  chmodSync(join(sftpDir, "backups"), 0o777);
+  chmodSync(davDir, 0o777);
 
   run("docker", [
     "run", "-d", "--name", PG_CONTAINER,
@@ -111,6 +125,22 @@ function startContainers() {
     "-e", "MINIO_ROOT_PASSWORD=SiloDemoPassword2026",
     s3Image,
     "server", "/data",
+  ]);
+
+  run("docker", [
+    "run", "-d", "--name", SFTP_CONTAINER,
+    "-p", `127.0.0.1:${SFTP_PORT}:22`,
+    "-v", `${sftpDir}:/data`,
+    "rclone/rclone:latest",
+    "serve", "sftp", "/data", "--addr", ":22", "--user", "backup", "--pass", "SftpDemoPass2026!",
+  ]);
+
+  run("docker", [
+    "run", "-d", "--name", DAV_CONTAINER,
+    "-p", `127.0.0.1:${DAV_PORT}:8080`,
+    "-v", `${davDir}:/data`,
+    "rclone/rclone:latest",
+    "serve", "webdav", "/data", "--addr", ":8080", "--user", "backup", "--pass", "DavDemoPass2026!", "--baseurl", "/dav",
   ]);
 }
 
@@ -278,7 +308,7 @@ async function main() {
     mkdirSync(join(OUT_ROOT, "en"), { recursive: true });
 
     sink = await startSink();
-    startContainers();
+    startContainers(workDir);
     await seedDatabases();
 
     const started = initSupacove(workDir);
@@ -317,7 +347,7 @@ async function main() {
       password: "DemoAdminPassword2026!",
     });
 
-    // Register PGSTY Silo S3 destination
+    // Register PGSTY Silo S3, SFTP (pinned host key), and WebDAV destinations
     const dest = await apiFetch(jar, "POST", "/api/destinations", {
       name: "pgsty-silo-offsite",
       platform: "s3",
@@ -331,6 +361,38 @@ async function main() {
       keepRemote: 14,
       keepDays: 30,
     });
+    const probeRes = await apiFetch(jar, "POST", "/api/destinations/probe/sftp", {
+      endpoint: `127.0.0.1:${SFTP_PORT}`,
+    });
+    const sftpDest = await apiFetch(jar, "POST", "/api/destinations", {
+      name: "nas-sftp-offsite",
+      platform: "sftp",
+      endpoint: `127.0.0.1:${SFTP_PORT}`,
+      bucket: "/backups",
+      prefix: "analytics",
+      accessKey: "backup",
+      secretKey: "SftpDemoPass2026!",
+      authMode: "password",
+      hostKey: probeRes.fingerprint,
+      insecureSkipHostKey: false,
+      verifyReadback: true,
+      keepRemote: 10,
+      keepDays: 14,
+    });
+    const davDest = await apiFetch(jar, "POST", "/api/destinations", {
+      name: "nextcloud-webdav",
+      platform: "webdav",
+      endpoint: `http://127.0.0.1:${DAV_PORT}/dav`,
+      bucket: "/supacove",
+      prefix: "staging",
+      accessKey: "backup",
+      secretKey: "DavDemoPass2026!",
+      authMode: "basic",
+      verifyReadback: true,
+      keepRemote: 7,
+      keepDays: 0,
+    });
+    const destByIdx = [dest.id, sftpDest.id, davDest.id];
 
     // Register 3 realistic demo databases
     const dbsSpec = [
@@ -340,14 +402,15 @@ async function main() {
     ];
 
     const createdDBs = [];
-    for (const s of dbsSpec) {
+    for (let i = 0; i < dbsSpec.length; i++) {
+      const s = dbsSpec[i];
       const created = await apiFetch(jar, "POST", "/api/databases", {
         name: s.name,
         platform: s.platform,
         envTag: s.envTag,
         connectionUri: `postgresql://postgres:DemoOnlyPassword2026@127.0.0.1:${PG_PORT}/${s.db}?sslmode=disable`,
       });
-      await apiFetch(jar, "PUT", `/api/databases/${created.id}/destination`, { destinationId: dest.id });
+      await apiFetch(jar, "PUT", `/api/databases/${created.id}/destination`, { destinationId: destByIdx[i] ?? dest.id });
       await apiFetch(jar, "PUT", `/api/databases/${created.id}/schedule`, {
         cronExpr: s.cron,
         cronTz: s.tz,
@@ -476,7 +539,7 @@ async function main() {
       await schedForm2.screenshot({ path: join(dir, "heartbeat-config.png") });
 
       // 9. Storage Destinations & live diagnostic test ok banner
-      await page.setViewportSize({ width: 1280, height: 680 });
+      await page.setViewportSize({ width: 1280, height: 960 });
       await page.goto(`${BASE_URL}/#storage`, { waitUntil: "networkidle" });
       await switchLang(page, lang);
       await settleUI(page);
@@ -486,19 +549,37 @@ async function main() {
         await page.waitForSelector(".trow-extra", { timeout: 6_000 }).catch(() => {});
         await page.waitForTimeout(250);
       }
+      await page.evaluate(() => window.scrollTo(0, 0));
       await page.mouse.move(0, 0);
+      await page.waitForTimeout(150);
       await page.screenshot({ path: join(dir, "storage-destinations.png"), fullPage: true });
 
-      // 10. Add Storage Destination form (R2/S3/B2 + retention fields)
+      // 10. Add Storage Destination form (select SFTP and run live Probe host key!)
+      await page.setViewportSize({ width: 1280, height: 1120 });
       const addDestBtn = page.locator("section.panel").first().locator(".panel-actions button").first();
       if (await addDestBtn.count()) {
         await addDestBtn.click();
         await settleUI(page);
         const destForm = page.locator("form.subpanel").first();
-        await destForm.scrollIntoViewIfNeeded();
+        await destForm.locator("#dest-platform").selectOption("sftp");
+        await destForm.locator("#dest-name").fill("offsite-nas-sftp");
+        await destForm.locator("#dest-endpoint").fill(`127.0.0.1:${SFTP_PORT}`);
+        await destForm.locator(".input-with-action button").click();
+        await destForm.locator(".inline-msg").first().waitFor({ state: "visible", timeout: 6_000 }).catch(() => {});
+        await destForm.locator("#dest-access").fill("backup");
+        await page.evaluate(() => {
+          window.scrollTo(0, 0);
+          const tb = document.querySelector(".topbar");
+          if (tb) tb.style.position = "static";
+        });
         await page.waitForTimeout(200);
         await destForm.screenshot({ path: join(dir, "destination-form.png") });
+        await page.evaluate(() => {
+          const tb = document.querySelector(".topbar");
+          if (tb) tb.style.position = "";
+        });
       }
+      await page.setViewportSize({ width: 1280, height: 820 });
 
       // 11. Notifications & Webhooks (trigger real saved-target test button so green ok banner shows!)
       await page.goto(`${BASE_URL}/#notifications`, { waitUntil: "networkidle" });
@@ -576,7 +657,16 @@ async function main() {
     if (sink) sink.server.close();
     tryDockerRm(PG_CONTAINER);
     tryDockerRm(SILO_CONTAINER);
-    rmSync(workDir, { recursive: true, force: true });
+    tryDockerRm(SFTP_CONTAINER);
+    tryDockerRm(DAV_CONTAINER);
+    try {
+      rmSync(workDir, { recursive: true, force: true });
+    } catch {
+      try {
+        execFileSync("docker", ["run", "--rm", "--user", "0:0", "-v", `${workDir}:/clean`, "alpine:latest", "sh", "-c", "rm -rf /clean/*"], { stdio: "ignore" });
+        rmSync(workDir, { recursive: true, force: true });
+      } catch {}
+    }
   }
 }
 

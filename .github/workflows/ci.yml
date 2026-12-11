@@ -49,10 +49,10 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      # The M1 kernel-chain tests restore real PG18 containers: FindClient
-      # needs a pg_dump with major >= 18 (runner stock tops out below that).
+      # The M1 kernel-chain tests restore real PG 18/19 containers: FindClient
+      # needs pg_dump 18 and 19 (runner stock tops out below that).
       # Same PGDG source as the release Dockerfile.
-      - name: Install PostgreSQL 18 client (PGDG)
+      - name: Install PostgreSQL 18 & 19 clients (PGDG)
         run: |
           # Same PGDG wiring as the release Dockerfile (runner stock client
           # tops out below 18).
@@ -62,9 +62,11 @@ jobs:
           echo "deb [signed-by=/usr/share/postgres-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
             | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends postgresql-client-18
-          pg_dump --version
+          sudo apt-get install -y --no-install-recommends postgresql-client-18 postgresql-client-19
+          /usr/lib/postgresql/18/bin/pg_dump --version
+          /usr/lib/postgresql/19/bin/pg_dump --version
           test -x /usr/lib/postgresql/18/bin/pg_dump
+          test -x /usr/lib/postgresql/19/bin/pg_dump
       - name: gofmt
         run: test -z "$(gofmt -l backend | grep -v api.gen.go)" || { gofmt -l backend; exit 1; }
       - name: golangci-lint (pinned)
@@ -269,6 +271,8 @@ jobs:
           cleanup() { docker rm -f sb-ci >/dev/null 2>&1 || true; }
           trap cleanup EXIT
           test "$(docker exec sb-ci id -u)" = "10001"
+          docker exec sb-ci /usr/lib/postgresql/19/bin/postgres --version | grep -q "PostgreSQL) 19"
+          docker exec sb-ci /usr/lib/postgresql/19/bin/pg_dump --version | grep -q "PostgreSQL) 19"
           # The container may still be migrating/starting when `docker run -d`
           # returns: wait for HTTP readiness BEFORE any functional assertion
           # (review round 6, R6-P1-01).

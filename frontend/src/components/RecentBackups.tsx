@@ -9,6 +9,7 @@ import {
   Wrench,
 } from "lucide-react";
 import {
+  ApiError,
   artifactDownloadPath,
   kitDownloadPath,
   presignedUrl,
@@ -40,6 +41,9 @@ function TaskRow({
   // The presigned URL is short-lived, so it is fetched on click, not up front.
   // Open a blank window synchronously during the user gesture so strict popup
   // blockers do not swallow the async redirect; if blocked, expose an inline link.
+  // If the backend returns 409 presign_unsupported (e.g. a historical SFTP or
+  // WebDAV task after a database switched destinations), seamlessly redirect
+  // through the same-origin streaming proxy endpoint instead.
   const bucket = useMutation({
     mutationFn: async () => {
       const win = window.open("", "_blank");
@@ -48,6 +52,13 @@ function TaskRow({
         const url = await presignedUrl(t.id);
         return { url, win };
       } catch (err) {
+        if (
+          err instanceof ApiError &&
+          err.status === 409 &&
+          err.code === "presign_unsupported"
+        ) {
+          return { url: artifactDownloadPath(t.id), win };
+        }
         win?.close();
         throw err;
       }

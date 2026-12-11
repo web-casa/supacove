@@ -10,7 +10,7 @@ import { Callout } from "fumadocs-ui/components/callout";
 <DocDiagram
   kind="runtime-modes"
   lang="zh"
-  caption="两种官方交付形态对比：容器镜像开箱自带 PG 14–19 客户端与 PG 18 验证器；独立二进制适合无 Docker 宿主机。"
+  caption="两种官方交付形态对比：容器镜像开箱自带 PG 14–19 客户端与 PG 19 验证器；独立二进制适合无 Docker 宿主机。"
 />
 
 SupaCove 是单个 Go 二进制（内嵌前端）。运行期外部依赖只有两项；age 以 Go 库内置：
@@ -19,7 +19,7 @@ SupaCove 是单个 Go 二进制（内嵌前端）。运行期外部依赖只有�
 |---|---|---|
 | PostgreSQL 客户端工具 | `pg_dump` / `pg_restore` | 14–19（镜像内置；二进制部署装本机） |
 | age（算法库） | 加解密 | 服务内置 Go 库 filippo.io/age（默认 ML-KEM-768 + X25519 后量子混合，兼容经典 X25519），**不需要** age CLI |
-| S3 兼容对象存储 | 远端提交（可选但推荐） | S3 / R2 / B2 / PGSTY Silo / RustFS / MinIO |
+| 远端存储目的地 | 远端提交（可选但推荐） | S3 / R2 / B2 / PGSTY Silo / RustFS / MinIO / SFTP / WebDAV |
 
 ## 预构建制品（推荐）
 
@@ -58,7 +58,7 @@ docker build --target runtime -t supacove:<tag> .
 ```
 
 <Callout>
-发布用的 `runtime` 就是 Dockerfile 的默认（最后）stage，内置 PostgreSQL 14–19 客户端工具以及用于可选内嵌恢复验证的 PostgreSQL 18 服务端二进制（默认关闭，仅在配置 `SB_VERIFY_ENABLED=1` 并提供 age 私钥后启用；PG 19 源库在 PG 18 验证器上会诚实分类为 `unsupported`）。`Dockerfile.spike` 仅保留作 ADR-004 可行性验证。
+发布用的 `runtime` 就是 Dockerfile 的默认（最后）stage，内置 PostgreSQL 14–19 客户端工具以及用于可选内嵌恢复验证的 **PostgreSQL 19 服务端与 contrib 扩展包**（默认关闭，仅在配置 `SB_VERIFY_ENABLED=1` 并提供 age 私钥后启用，可直接验证 PG 14–19 源库归档）。`Dockerfile.spike` 仅保留作 ADR-004 可行性验证。
 </Callout>
 
 ## 源码构建

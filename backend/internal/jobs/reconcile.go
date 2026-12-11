@@ -54,15 +54,19 @@ func (r *Runner) Reconcile(ctx context.Context, destID int64) (*ReconcileReport,
 	if err != nil {
 		return nil, err
 	}
-	report.RemoteObjects = len(objects)
+	prefix := backend.Prefix()
 	remote := make(map[string]bool, len(objects))
 	for _, o := range objects {
-		// Diagnostic canaries are ours but never backup references.
-		if strings.Contains(o.Key, "/diagnostic/") {
+		// Diagnostic canaries live directly under <prefix>diagnostic/ and are
+		// never backup references. Strip the destination prefix first so a
+		// legitimate destination whose own prefix is "diagnostic/" is unaffected.
+		rel := strings.TrimPrefix(o.Key, prefix)
+		if strings.HasPrefix(rel, "diagnostic/") {
 			continue
 		}
 		remote[o.Key] = true
 	}
+	report.RemoteObjects = len(remote)
 
 	rows, err := r.authDB.QueryContext(ctx, `
 		SELECT id, remote_state, remote_object_key, remote_manifest_key
@@ -127,7 +131,7 @@ func (r *Runner) Reconcile(ctx context.Context, destID int64) (*ReconcileReport,
 	}
 
 	for _, o := range objects {
-		if strings.Contains(o.Key, "/diagnostic/") {
+		if strings.Contains(o.Key, "/diagnostic/") || strings.HasPrefix(o.Key, "diagnostic/") {
 			continue
 		}
 		if !expected[o.Key] {

@@ -52,10 +52,13 @@ type ToolVersions struct {
 }
 
 type Backup struct {
-	Mode         string       `json:"mode"`        // "full" (v1)
-	Format       string       `json:"format"`      // "pg_dump custom (-Fc)"
-	Compression  string       `json:"compression"` // zlib (custom-format default)
-	ToolVersions ToolVersions `json:"toolVersions"`
+	Mode              string       `json:"mode"`        // "full" (v1)
+	Format            string       `json:"format"`      // "pg_dump custom (-Fc)"
+	Compression       string       `json:"compression"` // actual pg_dump compression algorithm/spec
+	IncludeStatistics bool         `json:"includeStatistics,omitempty"`
+	MinRestoreMajor   int          `json:"minRestoreMajor,omitempty"`
+	MinTargetMajor    int          `json:"minTargetMajor,omitempty"`
+	ToolVersions      ToolVersions `json:"toolVersions"`
 	// RestoreNote states the verified/unsupported restore targets verbatim.
 	RestoreNote string `json:"restoreNote"`
 }
@@ -84,7 +87,9 @@ type Deps struct {
 	// stay distinguishable from a legacy manifest that lacks the field
 	// (review round-2 R2-P1-02 — omitempty turned known-zero into unknown).
 	// Consumers use HasTableCount to tell them apart.
-	TableCount int64 `json:"tableCount"`
+	TableCount                int64  `json:"tableCount"`
+	StandardConformingStrings string `json:"standardConformingStrings,omitempty"`
+	DefaultToastCompression   string `json:"defaultToastCompression,omitempty"`
 }
 
 // PgExtension mirrors pgclient.Extension without importing it here.

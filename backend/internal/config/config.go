@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -77,8 +78,30 @@ type Config struct {
 	// ever re-reads it; the window is protocol D's grace for manual
 	// recovery). 0 keeps artifacts forever.
 	FailedArtifactTTLHours int
+	// DumpCompress configures pg_dump --compress=<spec> (SB_DUMP_COMPRESS).
+	// Empty (default) keeps pg_dump's standard custom-format gzip compression
+	// for maximum compatibility with older restore hosts.
+	DumpCompress string
+	// DumpStatistics enables pg_dump --statistics on PG 18+ (SB_DUMP_STATISTICS).
+	// Disabled by default because archives with optimizer statistics cannot be
+	// restored into PostgreSQL 17 or earlier.
+	DumpStatistics bool
 	// Version metadata, wired at build time.
 	Version, Commit, BuildDate string
+}
+
+var dumpCompressRe = regexp.MustCompile(`^(gzip(:[1-9])?|lz4(:([0-9]|1[0-2]))?|zstd(:(([1-9]|1[0-9]|2[0-2])|long|level=([1-9]|1[0-9]|2[0-2])(,long)?))?)$`)
+
+// ValidateDumpCompress validates an optional SB_DUMP_COMPRESS value against
+// the strict pg_dump compression allowlist. Empty is valid (default gzip).
+func ValidateDumpCompress(v string) error {
+	if v == "" {
+		return nil
+	}
+	if !dumpCompressRe.MatchString(v) {
+		return fmt.Errorf("invalid SB_DUMP_COMPRESS %q: allowed formats are gzip[:1-9], lz4[:0-12], zstd[:1-22], zstd:long, or zstd:level=1-22[,long]", v)
+	}
+	return nil
 }
 
 // Load reads configuration from the environment with defaults.
@@ -127,12 +150,18 @@ func Load() (*Config, error) {
 		}
 		failedTTLHours = n
 	}
+	dumpCompress := strings.TrimSpace(os.Getenv("SB_DUMP_COMPRESS"))
+	if err := ValidateDumpCompress(dumpCompress); err != nil {
+		return nil, err
+	}
 	c := &Config{
 		DataDir:                envOr("SB_DATA_DIR", "./data"),
 		LocalKeep:              localKeep,
 		StagingQuotaBytes:      quota,
 		JobTimeout:             jobTimeout,
 		FailedArtifactTTLHours: failedTTLHours,
+		DumpCompress:           dumpCompress,
+		DumpStatistics:         envBool("SB_DUMP_STATISTICS"),
 		Addr:                   envOr("SB_ADDR", ":8080"),
 		SecretFile:             os.Getenv("SB_SECRET_FILE"),
 		InsecureCookie:         envBool("SB_INSECURE_COOKIE"),

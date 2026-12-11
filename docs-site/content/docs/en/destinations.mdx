@@ -1,20 +1,19 @@
 ---
 title: Storage destinations
-description: Send encrypted backups to your own S3, Cloudflare R2 or Backblaze B2 bucket, from the console or through the API
+description: Send encrypted backups to your own S3, Cloudflare R2, Backblaze B2, SFTP or WebDAV storage, from the console or through the API
 ---
 
 import { Callout } from "fumadocs-ui/components/callout";
 
-A destination is a bucket of yours that SupaCove uploads each encrypted
+A destination is your own remote storage (**S3, Cloudflare R2, Backblaze B2, SFTP or WebDAV**) that SupaCove uploads each encrypted
 backup to. Without one, backups stay on the instance's local disk only.
 
 Once a destination is bound to a database, manual and scheduled backups
 use it automatically. You configure destinations in the console or through
 the HTTP API; there is no CLI command or environment variable for them.
 
-End-to-end backups, multi-GB multipart uploads, read-back SHA-256 verification
-and presigned-URL standalone restores have been tested against **PGSTY Silo**,
-**RustFS** and **MinIO**. Cloudflare R2 and Backblaze B2 use the same S3 code
+End-to-end backups, read-back SHA-256 verification and standalone restores have been tested against **PGSTY Silo**,
+**RustFS**, **MinIO** (S3-compatible), **SFTP** (password & OpenSSH private key) and **WebDAV** (RFC 4918). Cloudflare R2 and Backblaze B2 use the same S3 code
 path; run "Test and add" to verify put/get/delete permissions before production use.
 
 ## In the console
@@ -23,9 +22,9 @@ Open **Storage** in the top bar.
 
 <DocShot
   src="/screenshots/en/storage-destinations.png"
-  alt="SupaCove storage destinations and database bindings"
+  alt="SupaCove storage destinations (S3, SFTP, WebDAV) and database bindings"
   url="https://backup.example.com/#storage"
-  caption="Storage management: PGSTY Silo / S3 destination diagnostics, retention and per-database bindings"
+  caption="Storage management: live diagnostics, retention and per-database bindings across PGSTY Silo (S3), SFTP and WebDAV destinations"
 />
 
 1. **Add destination.** Fill in the platform, bucket and credentials (the
@@ -35,9 +34,9 @@ Open **Storage** in the top bar.
 
 <DocShot
   src="/screenshots/en/destination-form.png"
-  alt="SupaCove add storage destination form for S3, R2 and B2 with retention"
+  alt="SupaCove add storage destination form with 5 platforms and SFTP host key probe"
   url="https://backup.example.com/#storage"
-  caption="Add destination form: supports S3-compatible services (including PGSTY Silo and RustFS), Cloudflare R2 and Backblaze B2 with mandatory write/read/delete probes"
+  caption="Add destination form: supports S3 / R2 / B2 / SFTP / WebDAV with one-click SFTP host key fingerprint probing (fail-closed pinning by default) and mandatory write/read/delete diagnostics"
 />
 
 2. **Where each database uploads.** Pick a destination for each database
@@ -117,17 +116,70 @@ including its `id`.
 The credentials therefore need delete permission too, which retention
 needs anyway.
 
+### SFTP and WebDAV examples
+
+**1. Probe an SFTP host key (optional, recommended)**
+
+```bash
+curl -s -b cookies.txt -H "X-CSRF-Token: $CSRF" -H 'Content-Type: application/json' \
+  -d '{"endpoint":"nas.example.com:22"}' \
+  "$BASE/destinations/probe/sftp"
+```
+
+Verify the returned `fingerprint` (`SHA256:...`) against your server, then create the SFTP destination (`authMode: "password"` or `"private_key"` with optional `passphrase`):
+
+```bash
+curl -s -b cookies.txt -H "X-CSRF-Token: $CSRF" -H 'Content-Type: application/json' \
+  -d '{
+    "name": "nas-sftp",
+    "platform": "sftp",
+    "endpoint": "nas.example.com:22",
+    "bucket": "/backups",
+    "prefix": "prod",
+    "accessKey": "backup-user",
+    "secretKey": "-----BEGIN OPENSSH PRIVATE KEY-----\n...\n-----END OPENSSH PRIVATE KEY-----",
+    "authMode": "private_key",
+    "passphrase": "<optional key passphrase>",
+    "hostKey": "SHA256:<probed fingerprint>",
+    "insecureSkipHostKey": false,
+    "keepRemote": 10
+  }' \
+  "$BASE/destinations"
+```
+
+**2. Create a WebDAV destination (Nextcloud / OwnCloud / Caddy / Nginx WebDAV)**
+
+```bash
+curl -s -b cookies.txt -H "X-CSRF-Token: $CSRF" -H 'Content-Type: application/json' \
+  -d '{
+    "name": "nextcloud-dav",
+    "platform": "webdav",
+    "endpoint": "https://dav.example.com/remote.php/dav/files/backup",
+    "bucket": "/supacove",
+    "prefix": "prod",
+    "accessKey": "backup-user",
+    "secretKey": "<app password>",
+    "authMode": "basic",
+    "keepRemote": 10
+  }' \
+  "$BASE/destinations"
+```
+
 ### Fields
 
 | Field | Required | Notes |
 |---|---|---|
 | `name` | yes | 1–100 bytes of UTF-8 after trimming spaces (a CJK character takes three), unique |
-| `platform` | no | `s3` (default), `r2` or `b2` |
-| `endpoint` | for `r2` and `b2` | `http(s)://host[:port]`, no path. Optional for `s3`: set it for an S3-compatible service |
-| `region` | for `b2` | Defaults to `us-east-1` on `s3` and `auto` on `r2` |
-| `bucket` | yes | A valid S3 bucket name: 3–63 characters, lowercase letters, digits, dots and dashes |
-| `prefix` | no | Letters, digits, `/`, `.`, `_` and `-`; `..` is rejected. Leading and trailing slashes are trimmed and one trailing slash is added. Empty means the bucket root |
-| `accessKey`, `secretKey` | yes | Credentials that can put, get, list and delete objects under the prefix |
+| `platform` | no | `s3` (default), `r2`, `b2`, `sftp` or `webdav` |
+| `endpoint` | for `r2`, `b2`, `sftp`, `webdav` | S3/R2/B2: `http(s)://host[:port]` (no path). SFTP: `host[:port]` (default port 22). WebDAV: `http(s)://host[:port][/base-path]` (path allowed; query and inline credentials rejected) |
+| `region` | for `b2` | Defaults to `us-east-1` on `s3` and `auto` on `r2`; ignored for `sftp`/`webdav` |
+| `bucket` | yes | S3 family: 3–63 char bucket name; SFTP: absolute base directory (e.g. `/backups`); WebDAV: base directory (e.g. `/supacove`) |
+| `prefix` | no | Letters, digits, `/`, `.`, `_` and `-`; `..` is rejected. Empty means the destination root |
+| `accessKey`, `secretKey` | yes | S3 family: Access Key / Secret Key; SFTP & WebDAV: username / password (or PEM private key for SFTP) |
+| `authMode` | for `sftp` | SFTP: `password` or `private_key`; WebDAV: `basic` |
+| `hostKey` | for `sftp` (unless skipped) | Pinned `SHA256:...` fingerprint or OpenSSH public key line; fetchable via `POST /destinations/probe/sftp` |
+| `passphrase` | no | Optional passphrase for encrypted SFTP private keys; sealed alongside `secretKey` in an `sbv2:` AES-GCM envelope |
+| `insecureSkipHostKey` | no | Default `false` (fail-closed). Setting `true` disables SSH host key verification (MITM risk — use only on trusted networks) |
 | `keepRemote` | no | Copies to keep per database, default 10, minimum 1 |
 | `keepDays` | no | Age limit in days; `0` (default) turns it off |
 | `verifyReadback` | no | Default `true`. Stored and returned; see the note below |
@@ -187,13 +239,17 @@ repair or delete anything.
 
 ## Download a remote backup
 
+- **S3 / R2 / B2**: returns a short-lived presigned URL (valid for 15 minutes):
+
 ```bash
 curl -s -b cookies.txt "$BASE/tasks/7/download-url"
 ```
 
-The response holds a presigned URL for the ciphertext, valid for 15
-minutes. The URL points at the destination's own endpoint, so it has to be
-reachable from the machine that downloads.
+- **SFTP / WebDAV**: presigned URLs are not supported (`/download-url` returns `409 presign_unsupported`). Use the unified streaming download endpoint instead — when local staging has been pruned, SupaCove proxies the ciphertext directly from SFTP/WebDAV in O(1) memory while validating object size:
+
+```bash
+curl -s -b cookies.txt -o backup-job7.dump.age "$BASE/tasks/7/download"
+```
 
 ## Change a destination
 
@@ -234,4 +290,7 @@ What deletion does and does not do:
 | 409 | `in_use` | Delete refused while a database is bound to the destination |
 | 409 | `upload_in_flight` | Delete refused while an upload is running |
 | 409 | `destination_removed` | `download-url` for a backup whose destination was deleted |
+| 409 | `presign_unsupported` | `download-url` for an SFTP or WebDAV backup (use `/tasks/{id}/download` proxy streaming instead) |
+| 409 | `remote_object_mismatch` | Remote object size did not match the recorded ciphertext size during proxy download |
+| 429 | `rate_limited` | `POST /destinations/probe/sftp` rate limit exceeded (20 requests / 5 minutes) |
 | 404 | `not_found` | Unknown destination id |

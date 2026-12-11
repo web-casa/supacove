@@ -52,6 +52,11 @@ type Config struct {
 	BinDirOverride string // test hook
 	QuotaBytes     int64  // staging hard budget for one job's ciphertext
 	FreeFloor      int64  // minimum free filesystem bytes before starting
+	// DumpCompress configures optional pg_dump --compress=<spec> (PG 16+).
+	// Empty uses pg_dump's default custom-format gzip compression.
+	DumpCompress string
+	// DumpStatistics enables pg_dump --statistics when both server and client are PG 18+.
+	DumpStatistics bool
 	// ResolveHost overrides DNS resolution before invoking pg_dump (tests).
 	// When nil in production (BinDirOverride == ""), net.DefaultResolver is used.
 	ResolveHost func(ctx context.Context, host string) ([]net.IP, error)
@@ -59,21 +64,26 @@ type Config struct {
 
 // Target describes one dump run.
 type Target struct {
-	Conn        *pgclient.ConnInfo
-	ServerMajor int
-	Recipient   string // age recipient (protocol B); required
+	Conn                      *pgclient.ConnInfo
+	ServerMajor               int
+	Recipient                 string // age recipient (protocol B); required
+	StandardConformingStrings string // optional: "on" or "off" from SHOW standard_conforming_strings
 }
 
 // Result describes a committed artifact.
 type Result struct {
-	ArtifactPath  string
-	SHA256        string // SHA-256 of the full CIPHERTEXT (protocol C.1)
-	SizeBytes     int64
-	DumpToolVer   string
-	ClientMajor   int
-	EncryptedTo   string // recipient fingerprint
-	PlaintextArc  int64  // compressed archive bytes streamed by pg_dump, counted before age encryption
-	StdErrExcerpt string // sanitized, bounded stderr
+	ArtifactPath      string
+	SHA256            string // SHA-256 of the full CIPHERTEXT (protocol C.1)
+	SizeBytes         int64
+	DumpToolVer       string
+	ClientMajor       int
+	Compression       string // effective compression recorded in the manifest
+	IncludeStatistics bool   // true when pg_dump --statistics was passed
+	MinRestoreMajor   int    // minimum pg_restore client major required to read the archive
+	MinTargetMajor    int    // minimum target PostgreSQL server major required to load the archive
+	EncryptedTo       string // recipient fingerprint
+	PlaintextArc      int64  // compressed archive bytes streamed by pg_dump, counted before age encryption
+	StdErrExcerpt     string // sanitized, bounded stderr
 }
 
 // Typed errors.
@@ -99,27 +109,53 @@ var pgDumpVersionRe = regexp.MustCompile(`pg_dump \(PostgreSQL\) (\d+)`)
 // server: same major preferred, otherwise the smallest client major that is
 // still >= the server major (older clients can never dump newer servers).
 func (c *Config) FindClient(serverMajor int) (path string, major int, version string, err error) {
+	return c.findClientWithFloor(serverMajor, false)
+}
+
+// FindClientForTarget selects pg_dump considering PostgreSQL 19 compatibility
+// and requested compression features:
+//   - If standard_conforming_strings=off on a pre-19 server, prefers pg_dump >= 19
+//     when installed so string literals remain restorable on PostgreSQL 19+.
+//   - If DumpCompress is explicitly set, requires pg_dump >= 16 (--compress=METHOD).
+func (c *Config) FindClientForTarget(t Target) (path string, major int, version string, err error) {
+	minMajor := t.ServerMajor
+	if c.DumpCompress != "" && minMajor < 16 {
+		minMajor = 16
+	}
+	preferPG19 := strings.EqualFold(strings.TrimSpace(t.StandardConformingStrings), "off") &&
+		t.ServerMajor > 0 && t.ServerMajor < 19
+	return c.findClientWithFloor(minMajor, preferPG19)
+}
+
+func (c *Config) findClientWithFloor(minMajor int, preferPG19 bool) (path string, major int, version string, err error) {
 	candidates, err := c.candidateBinaries()
 	if err != nil {
 		return "", 0, "", err
 	}
 	bestPath, bestMajor, bestVersion := "", -1, ""
+	pg19Path, pg19Major, pg19Version := "", -1, ""
 	for _, cand := range candidates {
 		m, v, err := probeVersion(cand)
 		if err != nil {
 			continue
 		}
-		if m < serverMajor {
+		if m < minMajor {
 			continue
 		}
 		if bestPath == "" || m < bestMajor {
 			bestPath, bestMajor, bestVersion = cand, m, v
 		}
+		if preferPG19 && m >= 19 && (pg19Path == "" || m < pg19Major) {
+			pg19Path, pg19Major, pg19Version = cand, m, v
+		}
+	}
+	if preferPG19 && pg19Path != "" {
+		return pg19Path, pg19Major, pg19Version, nil
 	}
 	if bestPath == "" {
 		return "", 0, "", &Classified{
 			Class: pgclient.ClassClientVer,
-			Err:   fmt.Errorf("%w: no pg_dump with major >= %d available", ErrNoClient, serverMajor),
+			Err:   fmt.Errorf("%w: no pg_dump with major >= %d available", ErrNoClient, minMajor),
 		}
 	}
 	return bestPath, bestMajor, bestVersion, nil
@@ -288,7 +324,7 @@ func (c *Config) Run(ctx context.Context, jobID int64, t Target) (res *Result, e
 		return nil, &Classified{Class: pgclient.ClassUnknown,
 			Err: errors.New("age recipient not configured")}
 	}
-	bin, clientMajor, toolVersion, err := c.FindClient(t.ServerMajor)
+	bin, clientMajor, toolVersion, err := c.FindClientForTarget(t)
 	if err != nil {
 		return nil, err
 	}
@@ -393,7 +429,18 @@ func (c *Config) Run(ctx context.Context, jobID int64, t Target) (res *Result, e
 	if err != nil {
 		return nil, &Classified{Class: pgclient.ClassNetwork, Err: err}
 	}
-	args := []string{"--format=custom", "-d", dsn}
+	args := []string{"--format=custom", "--no-password"}
+	effectiveCompress := "zlib/gzip (custom-format default)"
+	if c.DumpCompress != "" {
+		args = append(args, "--compress="+c.DumpCompress)
+		effectiveCompress = c.DumpCompress
+	}
+	includeStats := false
+	if c.DumpStatistics && clientMajor >= 18 && t.ServerMajor >= 18 {
+		args = append(args, "--statistics")
+		includeStats = true
+	}
+	args = append(args, "-d", dsn)
 	cmd := exec.CommandContext(runCtx, bin, args...)
 	cmd.Env = childEnv
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -567,15 +614,30 @@ func (c *Config) Run(ctx context.Context, jobID int64, t Target) (res *Result, e
 	if err != nil {
 		return nil, &Classified{Class: pgclient.ClassDisk, Err: err}
 	}
+	minRestoreMajor := max(t.ServerMajor, clientMajor)
+	if includeStats && minRestoreMajor < 18 {
+		minRestoreMajor = 18
+	}
+	if c.DumpCompress != "" && minRestoreMajor < 16 {
+		minRestoreMajor = 16
+	}
+	minTargetMajor := t.ServerMajor
+	if includeStats && minTargetMajor < 18 {
+		minTargetMajor = 18
+	}
 	return &Result{
-		ArtifactPath:  finalPath,
-		SHA256:        hex.EncodeToString(hasher.Sum(nil)),
-		SizeBytes:     st.Size(),
-		DumpToolVer:   toolVersion,
-		ClientMajor:   clientMajor,
-		EncryptedTo:   agekey.Fingerprint(t.Recipient),
-		PlaintextArc:  archiveCounter.n,
-		StdErrExcerpt: excerpt,
+		ArtifactPath:      finalPath,
+		SHA256:            hex.EncodeToString(hasher.Sum(nil)),
+		SizeBytes:         st.Size(),
+		DumpToolVer:       toolVersion,
+		ClientMajor:       clientMajor,
+		Compression:       effectiveCompress,
+		IncludeStatistics: includeStats,
+		MinRestoreMajor:   minRestoreMajor,
+		MinTargetMajor:    minTargetMajor,
+		EncryptedTo:       agekey.Fingerprint(t.Recipient),
+		PlaintextArc:      archiveCounter.n,
+		StdErrExcerpt:     excerpt,
 	}, nil
 }
 
@@ -643,6 +705,10 @@ func classifyDumpFailure(stderr string) pgclient.ErrClass {
 		strings.Contains(m, "must be superuser"),
 		strings.Contains(m, "privilege"):
 		return pgclient.ClassPermission
+	case strings.Contains(m, "does not support compression"),
+		strings.Contains(m, "invalid compression specification"),
+		strings.Contains(m, "unrecognized option"):
+		return pgclient.ClassClientVer
 	case strings.Contains(m, "no space left on device"):
 		return pgclient.ClassDisk
 	default:

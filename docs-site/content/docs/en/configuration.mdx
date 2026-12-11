@@ -40,6 +40,8 @@ All configuration is via environment variables; there is no config file.
 | `SB_STAGING_QUOTA_BYTES` | `0` (unlimited) | staging hard budget; exceeding it fails new backups with the disk class. Even at 0, a 64 MiB filesystem free-space floor still applies |
 | `SB_JOB_TIMEOUT` | `6h` | wall-clock budget per job (export+upload+read-back). During normal runs expiry fails the job as a network-class failure and notifies; a **startup resume** that exceeds it settles back to interrupted without notifying. `0` disables |
 | `SB_FAILED_ARTIFACT_TTL_HOURS` | `72` | grace before failed/canceled/interrupted artifacts are reclaimed; `0` keeps forever |
+| `SB_DUMP_COMPRESS` | empty (default gzip) | optional `pg_dump --compress` spec (PG 16+), strict allowlist: `gzip[:1-9]`, `lz4[:0-12]`, `zstd[:1-22]`, `zstd:long`, or `zstd:level=1-22[,long]` (`none` rejected). Setting this selects `pg_dump >= 16` and raises `minRestoreMajor` to at least 16; restore hosts need `pg_restore >= 16` built with the chosen codec |
+| `SB_DUMP_STATISTICS` | `false` | pass `--statistics` when both source server and `pg_dump` are PostgreSQL 18+ (archives with statistics cannot be restored into PostgreSQL ≤ 17) |
 
 ## Restore verification (off by default)
 
