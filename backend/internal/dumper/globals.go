@@ -172,11 +172,7 @@ func (c *Config) RunGlobals(ctx context.Context, jobID int64, t Target, pgDumpBi
 	}
 	args = append(args, "-d", dsn)
 
-	childEnv := filterEnv(os.Environ(), "PG")
-	childEnv = append(childEnv, "PGPASSFILE="+passFile, "LC_ALL=C")
-	if ca := pgclient.RootCAFile(); ca != "" && pgclient.NeedsRootCA(t.Conn.SSLMode) {
-		childEnv = append(childEnv, "PGSSLROOTCERT="+ca)
-	}
+	childEnv := dumperSubprocessEnv(passFile, t.Conn.SSLMode)
 
 	cmd := exec.CommandContext(ctx, dumpAllBin, args...)
 	cmd.Env = childEnv

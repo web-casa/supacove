@@ -863,8 +863,9 @@ if [ "${SUPACOVE_APPLY_GLOBALS:-0}" = "1" ]; then
     echo "ERROR: SUPACOVE_APPLY_GLOBALS=1 requires a readable globals file as the 3rd argument." >&2
     exit 2
   fi` + shaCheck + `
+  command -v awk >/dev/null 2>&1 || { echo "ERROR: SUPACOVE_APPLY_GLOBALS=1 requires awk in PATH." >&2; exit 3; }
   echo "Applying cluster globals from source ` + srcHost + ` (` + pwNote + `)..."
-  EXISTING_ROLES=$(psql --dbname="$TARGET_URL" -X -v ON_ERROR_STOP=1 -At -c "SELECT count(*) FROM pg_roles WHERE rolname NOT LIKE 'pg_%' AND rolname NOT IN ('postgres', current_user)") || {
+  EXISTING_ROLES=$(psql --dbname="$TARGET_URL" -X -v ON_ERROR_STOP=1 -At -c "SELECT count(*) FROM pg_roles WHERE left(rolname, 3) <> 'pg_' AND rolname NOT IN ('postgres', current_user)") || {
     echo "ERROR: could not inspect existing roles on target cluster." >&2
     exit 1
   }
@@ -876,62 +877,191 @@ if [ "${SUPACOVE_APPLY_GLOBALS:-0}" = "1" ]; then
     echo "Refusing to apply globals over an existing cluster; set SUPACOVE_GLOBALS_FORCE=1 to proceed." >&2
     exit 1
   fi
-  PROTECTED_ROLES=$(psql --dbname="$TARGET_URL" -X -v ON_ERROR_STOP=1 -At -c "SELECT DISTINCT quote_ident(rolname) FROM pg_roles WHERE oid = 10 OR rolname IN ('postgres', current_user)") || {
+  PROTECTED_ROLES_FILE="$WORK_DIR/protected.roles"
+  EXISTING_ROLES_FILE="$WORK_DIR/existing.roles"
+  psql --dbname="$TARGET_URL" -X -v ON_ERROR_STOP=1 -At -c "SELECT DISTINCT replace(replace(quote_ident(rolname), E'\\\\', E'\\\\\\\\'), E'\n', E'\\\\n') FROM pg_roles WHERE oid = 10 OR rolname IN ('postgres', current_user)" > "$PROTECTED_ROLES_FILE" || {
     echo "ERROR: could not inspect protected admin roles on target cluster." >&2
     exit 1
   }
-  EXISTING_ROLE_IDENTS=""
+  : > "$EXISTING_ROLES_FILE"
   if [ "${SUPACOVE_GLOBALS_FORCE:-0}" = "1" ]; then
-    EXISTING_ROLE_IDENTS=$(psql --dbname="$TARGET_URL" -X -v ON_ERROR_STOP=1 -At -c "SELECT DISTINCT quote_ident(rolname) FROM pg_roles WHERE rolname NOT LIKE 'pg_%'") || {
+    psql --dbname="$TARGET_URL" -X -v ON_ERROR_STOP=1 -At -c "SELECT DISTINCT replace(replace(quote_ident(rolname), E'\\\\', E'\\\\\\\\'), E'\n', E'\\\\n') FROM pg_roles WHERE left(rolname, 3) <> 'pg_'" > "$EXISTING_ROLES_FILE" || {
       echo "ERROR: could not list existing roles on target cluster." >&2
       exit 1
     }
   fi
   GLOBALS_RAW="$WORK_DIR/globals.raw.sql"
   GLOBALS_SQL="$WORK_DIR/globals.sql"
+  GLOBALS_AWK="$WORK_DIR/filter_globals.awk"
   age --decrypt -i "$AGE_IDENTITY_FILE" -o "$GLOBALS_RAW" "$GLOBALS_FILE"
   [ -s "$GLOBALS_RAW" ] || { echo "ERROR: decrypted globals SQL is empty." >&2; exit 1; }
-  NL='
-'
-  PROTECTED_NL="${NL}${PROTECTED_ROLES}${NL}"
-  EXISTING_NL="${NL}${EXISTING_ROLE_IDENTS}${NL}"
-  SKIPPED_PROTECTED=0
-  : > "$GLOBALS_SQL"
-  while IFS= read -r GLINE || [ -n "$GLINE" ]; do
-    if [ "${SUPACOVE_APPLY_TABLESPACES:-0}" != "1" ]; then
-      case "$GLINE" in
-        "CREATE TABLESPACE "*|"ALTER TABLESPACE "*|"DROP TABLESPACE "*|"GRANT "*" ON TABLESPACE "*|"REVOKE "*" ON TABLESPACE "*|"COMMENT ON TABLESPACE "*|"SECURITY LABEL ON TABLESPACE "*) continue ;;
-      esac
-    fi
-    case "$GLINE" in
-      "CREATE ROLE "*";")
-        ROLE_TOK=${GLINE#"CREATE ROLE "}
-        ROLE_TOK=${ROLE_TOK%";"}
-        case "$PROTECTED_NL" in
-          *"${NL}${ROLE_TOK}${NL}"*) SKIPPED_PROTECTED=1; continue ;;
-        esac
-        case "$EXISTING_NL" in
-          *"${NL}${ROLE_TOK}${NL}"*) continue ;;
-        esac
-        ;;
-      "ALTER ROLE "*" WITH "*)
-        ROLE_TOK=${GLINE#"ALTER ROLE "}
-        ROLE_TOK=${ROLE_TOK%%" WITH "*}
-        case "$PROTECTED_NL" in
-          *"${NL}${ROLE_TOK}${NL}"*) SKIPPED_PROTECTED=1; continue ;;
-        esac
-        ;;
-    esac
-    printf '%s\n' "$GLINE" >> "$GLOBALS_SQL"
-  done < "$GLOBALS_RAW"
-  if [ "$SKIPPED_PROTECTED" = "1" ]; then
-    echo "Note: skipped CREATE/ALTER ROLE WITH for target bootstrap/current admin role(s) to preserve active restore credentials."
-  fi
+  cat > "$GLOBALS_AWK" <<'SUPACOVE_GLOBALS_AWK_EOF'
+function esc_ident(s,   r) {
+  r = s
+  gsub(/\\/, "\\\\", r)
+  gsub(/\n/, "\\n", r)
+  return r
+}
+function next_sql_token(src, pos,   n, c, c2, start, out, depth) {
+  n = length(src)
+  while (pos <= n) {
+    c = substr(src, pos, 1)
+    if (c ~ /[ \t\r\n]/) { pos++; continue }
+    if (c == "-" && substr(src, pos, 2) == "--") {
+      pos += 2
+      while (pos <= n && substr(src, pos, 1) != "\n") pos++
+      continue
+    }
+    if (c == "/" && substr(src, pos, 2) == "/*") {
+      depth = 1; pos += 2
+      while (pos <= n && depth > 0) {
+        c2 = substr(src, pos, 2)
+        if (c2 == "/*") { depth++; pos += 2 }
+        else if (c2 == "*/") { depth--; pos += 2 }
+        else { pos++ }
+      }
+      continue
+    }
+    break
+  }
+  if (pos > n) { tok_val = ""; tok_end = pos; return 0 }
+  c = substr(src, pos, 1)
+  if (c == "\"") {
+    out = "\""; pos++
+    while (pos <= n) {
+      c = substr(src, pos, 1)
+      out = out c; pos++
+      if (c == "\"") {
+        if (pos <= n && substr(src, pos, 1) == "\"") { out = out "\""; pos++ }
+        else break
+      }
+    }
+    tok_val = out; tok_end = pos; return 1
+  }
+  if (c == "'") {
+    out = "'"; pos++
+    while (pos <= n) {
+      c = substr(src, pos, 1)
+      out = out c; pos++
+      if (c == "'") {
+        if (pos <= n && substr(src, pos, 1) == "'") { out = out "'"; pos++ }
+        else break
+      }
+    }
+    tok_val = out; tok_end = pos; return 1
+  }
+  if (c == ";") { tok_val = ";"; tok_end = pos + 1; return 1 }
+  start = pos
+  while (pos <= n) {
+    c = substr(src, pos, 1)
+    if (c ~ /[ \t\r\n;"']/ || (c == "-" && substr(src, pos, 2) == "--") || (c == "/" && substr(src, pos, 2) == "/*")) break
+    pos++
+  }
+  tok_val = substr(src, start, pos - start); tok_end = pos; return 1
+}
+function should_skip_stmt(stmt,   pos, nt, t, u1, u2, u3, u4, i, role_key) {
+  pos = 1; nt = 0
+  while (nt < 12 && next_sql_token(stmt, pos)) {
+    nt++; t[nt] = tok_val; pos = tok_end
+  }
+  if (nt == 0) return 0
+  u1 = toupper(t[1]); u2 = (nt >= 2 ? toupper(t[2]) : ""); u3 = (nt >= 3 ? toupper(t[3]) : ""); u4 = (nt >= 4 ? toupper(t[4]) : "")
+  if (apply_ts != "1") {
+    if ((u1 == "CREATE" || u1 == "ALTER" || u1 == "DROP") && u2 == "TABLESPACE") return 1
+    if (u1 == "COMMENT" && u2 == "ON" && u3 == "TABLESPACE") return 1
+    if (u1 == "SECURITY" && u2 == "LABEL") {
+      for (i = 3; i < nt; i++) {
+        if (toupper(t[i]) == "ON" && toupper(t[i+1]) == "TABLESPACE") return 1
+      }
+    }
+    if (u1 == "GRANT" || u1 == "REVOKE") {
+      for (i = 2; i < nt; i++) {
+        if (toupper(t[i]) == "ON" && toupper(t[i+1]) == "TABLESPACE") return 1
+      }
+    }
+  }
+  if (u1 == "CREATE" && u2 == "ROLE" && nt >= 3) {
+    role_key = esc_ident(t[3])
+    if (role_key in prot) { skipped_prot = 1; return 1 }
+    if (role_key in exist) return 1
+  }
+  if (u1 == "ALTER" && u2 == "ROLE" && nt >= 4 && u4 == "WITH") {
+    role_key = esc_ident(t[3])
+    if (role_key in prot) { skipped_prot = 1; return 1 }
+  }
+  return 0
+}
+BEGIN {
+  while ((getline line < prot_file) > 0) { if (line != "") prot[line] = 1 }
+  close(prot_file)
+  while ((getline line < exist_file) > 0) { if (line != "") exist[line] = 1 }
+  close(exist_file)
+  in_sq = 0; in_dq = 0; blk = 0; buf = ""; skipped_prot = 0
+}
+{
+  if (!in_sq && !in_dq && blk == 0 && buf == "") {
+    if ($0 ~ /^[ \t]*$/ || $0 ~ /^[ \t]*--/ || $0 ~ /^\\/) {
+      print $0
+      next
+    }
+  }
+  line = $0 "\n"
+  n = length(line); i = 1
+  while (i <= n) {
+    c = substr(line, i, 1)
+    c2 = substr(line, i, 2)
+    if (in_sq) {
+      buf = buf c; i++
+      if (c == "'") {
+        if (i <= n && substr(line, i, 1) == "'") { buf = buf "'"; i++ }
+        else in_sq = 0
+      }
+    } else if (in_dq) {
+      buf = buf c; i++
+      if (c == "\"") {
+        if (i <= n && substr(line, i, 1) == "\"") { buf = buf "\""; i++ }
+        else in_dq = 0
+      }
+    } else if (blk > 0) {
+      if (c2 == "/*") { blk++; buf = buf c2; i += 2 }
+      else if (c2 == "*/") { blk--; buf = buf c2; i += 2 }
+      else { buf = buf c; i++ }
+    } else {
+      if (c2 == "--") {
+        buf = buf substr(line, i)
+        i = n + 1
+      } else if (c2 == "/*") {
+        blk = 1; buf = buf c2; i += 2
+      } else if (c == "'") {
+        in_sq = 1; buf = buf c; i++
+      } else if (c == "\"") {
+        in_dq = 1; buf = buf c; i++
+      } else if (c == ";") {
+        buf = buf ";"
+        if (substr(line, i + 1, 1) == "\n") { buf = buf "\n"; i += 2 }
+        else i++
+        if (!should_skip_stmt(buf)) printf "%s", buf
+        buf = ""
+      } else {
+        buf = buf c; i++
+      }
+    }
+  }
+}
+END {
+  if (buf != "" && !should_skip_stmt(buf)) printf "%s", buf
+  if (skipped_prot) print "Note: skipped CREATE/ALTER ROLE WITH for target bootstrap/current admin role(s) to preserve active restore credentials." > "/dev/stderr"
+}
+SUPACOVE_GLOBALS_AWK_EOF
+  awk -v prot_file="$PROTECTED_ROLES_FILE" -v exist_file="$EXISTING_ROLES_FILE" -v apply_ts="${SUPACOVE_APPLY_TABLESPACES:-0}" -f "$GLOBALS_AWK" "$GLOBALS_RAW" > "$GLOBALS_SQL" || {
+    echo "ERROR: failed filtering companion globals SQL." >&2
+    exit 1
+  }
   psql --dbname="$TARGET_URL" -X -v ON_ERROR_STOP=1 -f "$GLOBALS_SQL" || {
     echo "ERROR: failed applying companion globals SQL to target cluster." >&2
     exit 1
   }
-  rm -f "$GLOBALS_RAW" "$GLOBALS_SQL"
+  rm -f "$GLOBALS_RAW" "$GLOBALS_SQL" "$GLOBALS_AWK" "$PROTECTED_ROLES_FILE" "$EXISTING_ROLES_FILE"
 fi`
 }
 

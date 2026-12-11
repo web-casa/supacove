@@ -184,11 +184,7 @@ func (c *Config) runDirectoryTar(ctx context.Context, jobID int64, t Target, bin
 		return nil, &Classified{Class: pgclient.ClassDisk, Err: err}
 	}
 
-	childEnv := filterEnv(os.Environ(), "PG")
-	childEnv = append(childEnv, "PGPASSFILE="+passFile, "LC_ALL=C")
-	if ca := pgclient.RootCAFile(); ca != "" && pgclient.NeedsRootCA(t.Conn.SSLMode) {
-		childEnv = append(childEnv, "PGSSLROOTCERT="+ca)
-	}
+	childEnv := dumperSubprocessEnv(passFile, t.Conn.SSLMode)
 
 	dsn, err := c.guardedDSN(runCtx, t.Conn)
 	if err != nil {

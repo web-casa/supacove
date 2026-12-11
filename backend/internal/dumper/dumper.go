@@ -436,12 +436,9 @@ func (c *Config) Run(ctx context.Context, jobID int64, t Target) (res *Result, e
 
 	// Child environment: strip every inherited PG* variable (protocol A; also
 	// keeps pgx-side semantics controlled — the process itself is cleaned in
-	// main.go before anything PG-related parses config).
-	childEnv := filterEnv(os.Environ(), "PG")
-	childEnv = append(childEnv, "PGPASSFILE="+passFile, "LC_ALL=C")
-	if ca := pgclient.RootCAFile(); ca != "" && pgclient.NeedsRootCA(t.Conn.SSLMode) {
-		childEnv = append(childEnv, "PGSSLROOTCERT="+ca)
-	}
+	// main.go before anything PG-related parses config) and isolate HOME so
+	// ambient ~/.postgresql/root.crt cannot upgrade sslmode=require to verify-ca.
+	childEnv := dumperSubprocessEnv(passFile, t.Conn.SSLMode)
 
 	dsn, err := c.guardedDSN(runCtx, t.Conn)
 	if err != nil {
@@ -772,6 +769,27 @@ func filterEnv(env []string, prefix string) []string {
 		}
 	}
 	return out
+}
+
+// dumperSubprocessEnv builds a sanitized environment for pg_dump / pg_dumpall
+// subprocesses: strips all inherited PG* variables, isolates HOME when
+// sslmode does not verify certificates (or when SB_PG_SSLROOTCERT overrides the
+// CA bundle) so an ambient ~/.postgresql/root.crt cannot silently upgrade
+// sslmode=require into verify-ca, and sets PGSSLROOTCERT only for verify-ca /
+// verify-full.
+func dumperSubprocessEnv(passFile, sslMode string) []string {
+	env := filterEnv(os.Environ(), "PG")
+	needsCA := pgclient.NeedsRootCA(sslMode)
+	ca := pgclient.RootCAFile()
+	if !needsCA || ca != "" {
+		env = filterEnv(env, "HOME=")
+		env = append(env, "HOME="+filepath.Dir(passFile))
+	}
+	env = append(env, "PGPASSFILE="+passFile, "LC_ALL=C")
+	if ca != "" && needsCA {
+		env = append(env, "PGSSLROOTCERT="+ca)
+	}
+	return env
 }
 
 func syncDir(dir string) error {
